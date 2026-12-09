@@ -66,6 +66,35 @@ final class LabTests: XCTestCase {
         XCTAssertThrowsError(try LabCommand.parse(["mcl-set", "80"]))
     }
 
+    func testNativeLimitCommandsRefuseEffectiveUIDZero() throws {
+        for arguments in [["mcl-read"], ["mcl-read", "--json"], ["mcl-set", "80", "--yes"],
+                          ["mcl-restore", "--yes"], ["mcl-set"]] {
+            XCTAssertThrowsError(try LabCommand.parse(arguments, effectiveUID: 0)) { error in
+                let refusal = error as? LabUsageError
+                XCTAssertEqual(refusal?.exitStatus, 4)
+                XCTAssertEqual(refusal?.errorDescription, "\(arguments[0]) must run without sudo.")
+            }
+        }
+        XCTAssertEqual(try LabCommand.parse(["mcl-read"], effectiveUID: 501), .mclRead(json: false))
+        XCTAssertEqual(try LabCommand.parse(["mcl-set", "80", "--yes"], effectiveUID: 501), .mclSet(percent: 80))
+        XCTAssertEqual(try LabCommand.parse(["mcl-restore", "--yes"], effectiveUID: 501), .mclRestore)
+        XCTAssertEqual(try LabCommand.parse(["mcl-info"], effectiveUID: 0), .mclInfo)
+        XCTAssertEqual(try LabCommand.parse(["smc-restore"], effectiveUID: 0), .smcRestore)
+    }
+
+    func testWatchdogDecisionForEveryParentDeadlineAndRecordCombination() {
+        for parentAlive in [true, false] {
+            for deadlineReached in [true, false] {
+                XCTAssertEqual(WatchdogAction.decide(parentAlive: parentAlive, deadlineReached: deadlineReached,
+                                                     recordPresent: false), .exit)
+            }
+        }
+        XCTAssertEqual(WatchdogAction.decide(parentAlive: true, deadlineReached: false, recordPresent: true), .wait)
+        XCTAssertEqual(WatchdogAction.decide(parentAlive: false, deadlineReached: false, recordPresent: true), .restore)
+        XCTAssertEqual(WatchdogAction.decide(parentAlive: true, deadlineReached: true, recordPresent: true), .restore)
+        XCTAssertEqual(WatchdogAction.decide(parentAlive: false, deadlineReached: true, recordPresent: true), .restore)
+    }
+
     func testNativeBaselineRequiresRestorableAndConsistentEvidence() {
         XCTAssertTrue(nativeState(enabled: true, limit: 85, pmset: .entries([85])).isRecoverable)
         XCTAssertTrue(nativeState(enabled: false, limit: 90, pmset: .noLimit).isRecoverable)
@@ -133,11 +162,50 @@ final class LabTests: XCTestCase {
         XCTAssertTrue(result.restore.verified)
     }
 
+    func testRecoveryTextIsPrintedBeforeFirstHardwareWrite() throws {
+        let fixture = HoldFixture()
+        _ = try fixture.run()
+        XCTAssertEqual(Array(fixture.backend.events.prefix(3)), [
+            "sudo plimsoll-lab smc-restore", "restart the Mac if that fails", "CH0B=2"
+        ])
+    }
+
+    func testHoldRefusesToWriteWhenWatchdogIsUnavailable() {
+        let fixture = HoldFixture()
+        fixture.watchdogFails = true
+        XCTAssertThrowsError(try fixture.run())
+        XCTAssertTrue(fixture.backend.writes.isEmpty)
+        XCTAssertEqual(fixture.events, ["record", "arm"])
+    }
+
+    func testHoldRestoresOnWallClockGapEvenIfMonotonicDeadlinePassed() throws {
+        let fixture = HoldFixture()
+        fixture.clock.extraWallTimeOnNextWait = 40
+        fixture.clock.extraMonotonicTimeOnNextWait = 35
+        let result = try fixture.run()
+        XCTAssertEqual(result.stop, .clockGap)
+        XCTAssertEqual(fixture.backend.releaseTimes, [40, 40])
+        XCTAssertTrue(fixture.elapsed.isEmpty)
+        XCTAssertTrue(result.restore.verified)
+        XCTAssertTrue(result.restore.recordRemoved)
+        XCTAssertFalse(fixture.removedBeforeVerified)
+    }
+
+    func testHoldRestoresOnWallClockGapWhileMonotonicClockBarelyMoves() throws {
+        let fixture = HoldFixture()
+        fixture.clock.extraWallTimeOnNextWait = 16
+        let result = try fixture.run()
+        XCTAssertEqual(result.stop, .clockGap)
+        XCTAssertEqual(fixture.backend.releaseTimes, [5, 5])
+        XCTAssertTrue(fixture.elapsed.isEmpty)
+        XCTAssertTrue(result.restore.verified)
+    }
+
     func testHoldRestoresOnInitialReadbackMismatch() throws {
         let fixture = HoldFixture()
         fixture.backend.ignoreInhibit = true
         let result = try fixture.run()
-        guard case .failure = result.stop else { return XCTFail("Expected a readback failure") }
+        XCTAssertEqual(result.stop, .failure("CH0B expected 02 but read 00."))
         XCTAssertEqual(fixture.backend.writes, ["CH0B=2", "CH0C=2", "CH0B=0", "CH0C=0"])
         XCTAssertTrue(result.restore.verified)
         XCTAssertEqual(fixture.elapsed, [])
@@ -151,6 +219,7 @@ final class LabTests: XCTestCase {
         guard case .failure = result.stop else { return XCTFail("Expected a write failure") }
         XCTAssertTrue(result.restore.verified)
         XCTAssertEqual(fixture.backend.writes, ["CH0B=2", "CH0C=2", "CH0B=0", "CH0C=0"])
+        XCTAssertEqual(Array(fixture.backend.events.suffix(3)), ["end inhibit writes", "CH0B=0", "CH0C=0"])
         XCTAssertFalse(fixture.removedBeforeVerified)
     }
 
@@ -188,8 +257,8 @@ final class LabTests: XCTestCase {
         let fixture = HoldFixture()
         XCTAssertThrowsError(try fixture.hold.run(
             seconds: 30,
-            createRecord: { throw FakeError.writeFailed },
-            armSignals: { XCTFail("Unexpected signal registration") },
+            announceRecovery: { _ in },
+            prepareInhibit: { throw FakeError.writeFailed },
             removeRecord: { XCTFail("Unexpected record removal") },
             sample: { _, _ in XCTFail("Unexpected sample") }
         ))
@@ -205,6 +274,18 @@ final class LabTests: XCTestCase {
         XCTAssertEqual(fixture.backend.bytes[.ch0c], 0)
         XCTAssertFalse(fixture.backend.writes.contains("CH0B=0"))
     }
+
+    func testWatchdogCanVerifyReleaseWithoutRemovingRecordWhileAnInhibitWriteMayBeInFlight() {
+        let fixture = HoldFixture()
+        fixture.backend.bytes = [.ch0b: 2, .ch0c: 2]
+        let result = fixture.hold.restore(removeRecord: nil)
+        XCTAssertTrue(result.verified)
+        XCTAssertFalse(result.recordRemoved)
+        XCTAssertEqual(fixture.backend.writes, ["CH0B=0", "CH0C=0"])
+        XCTAssertTrue(fixture.hold.releaseIsVerified())
+        fixture.backend.bytes[.ch0c] = 2
+        XCTAssertFalse(fixture.hold.releaseIsVerified())
+    }
 }
 
 private func nativeState(enabled: Bool, limit: Int?, pmset: MCLPMSet) -> MCLState {
@@ -219,6 +300,7 @@ private final class FakeSMC: SMCBackend {
     var sizes: [SMCKey: UInt32] = [.ch0b: 1, .ch0c: 1]
     var bytes: [SMCKey: UInt8] = [.ch0b: 0, .ch0c: 0]
     var writes: [String] = []
+    var events: [String] = []
     var readsAfterLastWrite: Set<SMCKey> = []
     var releaseTimes: [TimeInterval] = []
     var now: () -> TimeInterval = { 0 }
@@ -234,7 +316,9 @@ private final class FakeSMC: SMCBackend {
     }
 
     func write(_ key: SMCKey, value: SMCByte) throws {
-        writes.append("\(key.rawValue)=\(value.rawValue)")
+        let event = "\(key.rawValue)=\(value.rawValue)"
+        writes.append(event)
+        events.append(event)
         readsAfterLastWrite.removeAll()
         if value == .inhibit {
             if key == .ch0c && throwOnSecondInhibit { throw FakeError.writeFailed }
@@ -254,15 +338,23 @@ private final class FakeSMC: SMCBackend {
 
 private final class FakeClock: HoldClock {
     var now: TimeInterval = 0
+    var wallNow: TimeInterval = 0
     var signalAt: TimeInterval?
+    var extraWallTimeOnNextWait: TimeInterval = 0
+    var extraMonotonicTimeOnNextWait: TimeInterval = 0
     var interrupted: Bool { signalAt.map { now >= $0 } ?? false }
 
     func wait(seconds: TimeInterval, interruptible: Bool) {
+        let previous = now
         if interruptible, let signalAt = signalAt {
             now = max(now, min(signalAt, now + seconds))
         } else {
             now += seconds
         }
+        wallNow += now - previous + extraWallTimeOnNextWait
+        now += extraMonotonicTimeOnNextWait
+        extraWallTimeOnNextWait = 0
+        extraMonotonicTimeOnNextWait = 0
     }
 }
 
@@ -272,6 +364,7 @@ private final class HoldFixture {
     var events: [String] = []
     var elapsed: [Int] = []
     var removedBeforeVerified = false
+    var watchdogFails = false
     lazy var hold = SMCHold(backend: backend, clock: clock, battery: { [unowned self] in
         let charging = self.backend.bytes.values.allSatisfy { $0 == 0 }
         return HoldBattery(percent: 42, externalPowerConnected: true, isCharging: charging,
@@ -285,8 +378,13 @@ private final class HoldFixture {
     func run() throws -> HoldResult {
         try hold.run(
             seconds: 30,
-            createRecord: { self.events.append("record") },
-            armSignals: { self.events.append("arm") },
+            announceRecovery: { self.backend.events.append(contentsOf: $0) },
+            prepareInhibit: {
+                self.events.append("record")
+                self.events.append("arm")
+                if self.watchdogFails { throw FakeError.writeFailed }
+                return { self.backend.events.append("end inhibit writes") }
+            },
             removeRecord: {
                 self.removedBeforeVerified = self.backend.readsAfterLastWrite != Set(SMCKey.allCases)
                     || self.backend.bytes.values.contains { $0 != 0 }

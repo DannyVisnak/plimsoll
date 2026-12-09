@@ -5,12 +5,13 @@ public enum LabUsageError: LocalizedError, Equatable {
     case unknownCommand(String)
     case invalidArguments(String)
     case confirmationRequired(String)
+    case requiresNonRoot(String)
     case invalidDuration
     case invalidPercent
 
     public var exitStatus: Int32 {
         switch self {
-        case .confirmationRequired, .invalidDuration: return 4
+        case .confirmationRequired, .requiresNonRoot, .invalidDuration: return 4
         default: return 2
         }
     }
@@ -21,6 +22,7 @@ public enum LabUsageError: LocalizedError, Equatable {
         case .unknownCommand(let name): return "Unknown command \(name.debugDescription). Run plimsoll-lab --help."
         case .invalidArguments(let name): return "Invalid arguments for \(name). Run plimsoll-lab --help."
         case .confirmationRequired(let name): return "\(name) requires --yes."
+        case .requiresNonRoot(let name): return "\(name) must run without sudo."
         case .invalidDuration: return "Hold duration must be an integer from 30 to 600 seconds."
         case .invalidPercent: return "Charge limit must be an integer from 80 to 100."
         }
@@ -40,8 +42,11 @@ public enum LabCommand: Equatable {
     public static let holdSeconds = 30...600
     public static let limitPercent = 80...100
 
-    public static func parse(_ arguments: [String]) throws -> LabCommand {
+    public static func parse(_ arguments: [String], effectiveUID: UInt32? = nil) throws -> LabCommand {
         guard let command = arguments.first else { throw LabUsageError.commandRequired }
+        if effectiveUID == 0, ["mcl-read", "mcl-set", "mcl-restore"].contains(command) {
+            throw LabUsageError.requiresNonRoot(command)
+        }
         let options = Array(arguments.dropFirst())
 
         switch command {

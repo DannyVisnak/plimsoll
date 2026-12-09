@@ -1,6 +1,7 @@
 import ChargeCore
 import ChargeHardware
 import ChargeLab
+import Darwin
 import Foundation
 
 private struct MCLReport: Codable {
@@ -203,7 +204,8 @@ enum MCLCommands {
     }
 
     static func runWorker(_ worker: Worker) throws -> Int32 {
-        try autoreleasepool {
+        guard geteuid() != 0 else { throw LabUsageError.requiresNonRoot("PowerUI worker") }
+        return try autoreleasepool {
             let stateDirectory: LabStateDirectory?
             if worker == .read {
                 stateDirectory = nil
@@ -296,7 +298,7 @@ enum MCLCommands {
 
     private static func child<T: Decodable>(_ worker: Worker, lock: LabRecordLock? = nil) throws -> T {
         let process = Process()
-        guard let path = executableURL() else {
+        guard let path = runningLabExecutableURL() else {
             throw LabFailure("Could not locate the running plimsoll-lab executable.")
         }
         let output = Pipe()
@@ -332,13 +334,5 @@ enum MCLCommands {
         } catch {
             throw LabFailure("PowerUI child \(worker.rawValue) returned invalid data: \(error.localizedDescription)")
         }
-    }
-
-    private static func executableURL() -> URL? {
-        let fm = FileManager.default
-        if let bundled = Bundle.main.executableURL, fm.isExecutableFile(atPath: bundled.path) { return bundled }
-        guard let invocation = CommandLine.arguments.first, invocation.contains("/") else { return nil }
-        let invoked = URL(fileURLWithPath: invocation).standardizedFileURL
-        return fm.isExecutableFile(atPath: invoked.path) ? invoked : nil
     }
 }

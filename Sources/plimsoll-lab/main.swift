@@ -15,16 +15,20 @@ Usage: plimsoll-lab <command> [options]
   mcl-set <percent> --yes             Set a native limit from 80 to 100 and save the prior state.
   mcl-restore --yes                   Restore the saved native limit state.
 
-The default SMC hold is 120 seconds.
+The default SMC hold is 120 seconds. Keep the Mac awake and plugged in with its lid open.
+Run mcl-read, mcl-set and mcl-restore without sudo.
 """
 
 private func run(_ arguments: [String]) throws -> Int32 {
+    if arguments.first == SMCWatchdog.flag {
+        return try SMCWatchdog.run(Array(arguments.dropFirst()))
+    }
     if arguments.count == 2, arguments[0] == MCLCommands.workerFlag,
        let worker = MCLCommands.Worker(rawValue: arguments[1]) {
         return try MCLCommands.runWorker(worker)
     }
 
-    switch try LabCommand.parse(arguments) {
+    switch try LabCommand.parse(arguments, effectiveUID: geteuid()) {
     case .help:
         print(help)
         return 0

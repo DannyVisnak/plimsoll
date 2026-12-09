@@ -1,10 +1,12 @@
 import ChargeHardware
 import ChargeLab
+import CoreFoundation
 import Darwin
 import Dispatch
 import Foundation
+import IOKit.pwr_mgt
 
-private final class SignalClock: HoldClock {
+final class SignalClock: HoldClock {
     private let origin = ContinuousClock().now
     private let wake = DispatchSemaphore(value: 0)
     private let lock = NSLock()
@@ -16,6 +18,8 @@ private final class SignalClock: HoldClock {
         let duration = origin.duration(to: ContinuousClock().now).components
         return Double(duration.seconds) + Double(duration.attoseconds) / 1e18
     }
+
+    var wallNow: TimeInterval { Date().timeIntervalSince1970 }
 
     var interrupted: Bool {
         lock.lock()
@@ -33,7 +37,7 @@ private final class SignalClock: HoldClock {
 
     func arm() {
         let registered = DispatchGroup()
-        let signals = [SIGINT, SIGTERM, SIGHUP]
+        let signals = [SIGINT, SIGTERM, SIGHUP, SIGQUIT, SIGTSTP]
         for number in signals {
             let source = DispatchSource.makeSignalSource(signal: number, queue: queue)
             source.setEventHandler { [weak self] in self?.interrupt() }
@@ -58,6 +62,30 @@ private final class SignalClock: HoldClock {
     deinit {
         for source in sources { source.cancel() }
     }
+}
+
+private final class HoldPowerAssertion {
+    private var assertionID: IOPMAssertionID?
+
+    init() throws {
+        var id: IOPMAssertionID = 0
+        let result = IOPMAssertionCreateWithName(
+            kIOPMAssertionTypePreventUserIdleSystemSleep as CFString,
+            IOPMAssertionLevel(kIOPMAssertionLevelOn), "plimsoll-lab SMC hold" as CFString, &id
+        )
+        guard result == kIOReturnSuccess else {
+            throw LabFailure("Could not prevent idle sleep for the SMC hold (IOKit status \(result)).")
+        }
+        assertionID = id
+    }
+
+    func release() {
+        guard let id = assertionID else { return }
+        assertionID = nil
+        _ = IOPMAssertionRelease(id)
+    }
+
+    deinit { release() }
 }
 
 private struct HoldRecord: Encodable {
@@ -141,6 +169,7 @@ enum SMCCommands {
             switch result.stop {
             case .timeUp: print("Hold ended: time is up.")
             case .signal: print("Hold ended: signal received.")
+            case .clockGap: print("Hold ended early: system sleep or a wall-clock jump was detected.")
             case .failure(let reason): labError("Hold aborted: \(reason)")
             }
             print("Charging stopped during hold: \(yesNo(result.chargingStopped)).")
@@ -154,14 +183,24 @@ enum SMCCommands {
         let directory = try LabStateDirectory.smc()
         let transaction = try directory.acquireLock()
         return try withExtendedLifetime(transaction) {
-            try directory.requireNoRecord(recovery: "sudo plimsoll-lab smc-restore")
+            try directory.requireNoRecord(recovery: SMCHold.recoveryCommand)
             let backend = try LabSMC()
             let clock = SignalClock()
+            let assertion = try HoldPowerAssertion()
             let hold = SMCHold(backend: backend, clock: clock, battery: battery)
             return try hold.run(
                 seconds: seconds,
-                createRecord: {
+                announceRecovery: { recovery in
+                    for line in recovery { print(line) }
+                    print("SMC recovery record: \(directory.recordPath)")
+                    guard fflush(stdout) == 0, ferror(stdout) == 0 else {
+                        throw LabFailure("Could not flush the SMC recovery instructions to stdout.")
+                    }
+                },
+                prepareInhibit: {
+                    clock.arm()
                     let start = Date()
+                    let uptimeEnd = DispatchTime.now() + .seconds(seconds)
                     let keys = SMCKey.allCases.map(\.rawValue)
                     let record = HoldRecord(
                         startTime: start, pid: getpid(), keys: keys,
@@ -169,8 +208,17 @@ enum SMCCommands {
                         plannedEnd: start.addingTimeInterval(TimeInterval(seconds))
                     )
                     try directory.createRecord(record)
+                    guard case .acquired(let inhibitLock) = try directory.tryLockRecord() else {
+                        throw LabFailure("Could not lock the SMC recovery record before the hold.")
+                    }
+                    try SMCWatchdog.start(
+                        parent: record.pid, plannedEnd: record.plannedEnd,
+                        uptimeEnd: uptimeEnd, transaction: transaction
+                    )
+                    // Dropping this lock marks the last point when the parent could write 02.
+                    return { _ = try? inhibitLock.handle.close() }
                 },
-                armSignals: clock.arm,
+                didRestore: assertion.release,
                 removeRecord: directory.removeRecord,
                 sample: sample
             )
@@ -211,7 +259,7 @@ enum SMCCommands {
         guard geteuid() == 0 else { throw LabFailure("\(command) requires effective uid 0. Run it with sudo.") }
     }
 
-    private static func battery() -> HoldBattery {
+    static func battery() -> HoldBattery {
         let properties = BatteryReader().registryProperties() ?? [:]
         let amperage = (properties["InstantAmperage"] as? NSNumber) ?? (properties["Amperage"] as? NSNumber)
         return HoldBattery(
@@ -239,8 +287,7 @@ enum SMCCommands {
     }
 
     private static func manualRecovery() {
-        labError("sudo plimsoll-lab smc-restore")
-        labError("restart the Mac if that fails")
+        for line in SMCHold.recoveryLines { labError(line) }
     }
 
     private static func yesNo(_ value: Bool) -> String { value ? "yes" : "no" }

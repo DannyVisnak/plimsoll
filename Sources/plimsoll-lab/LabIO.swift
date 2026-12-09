@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import MachO
 
 struct LabFailure: LocalizedError {
     let message: String
@@ -34,6 +35,26 @@ func display<T>(_ value: T?) -> String {
     value.map { String(describing: $0) } ?? "unavailable"
 }
 
+func runningLabExecutableURL() -> URL? {
+    var size = UInt32(PATH_MAX)
+    var buffer = [CChar](repeating: 0, count: Int(size))
+    let result = buffer.withUnsafeMutableBufferPointer { path in
+        _NSGetExecutablePath(path.baseAddress!, &size)
+    }
+    if result != 0 {
+        guard Int(size) > buffer.count else { return nil }
+        buffer = [CChar](repeating: 0, count: Int(size))
+        let retry = buffer.withUnsafeMutableBufferPointer { path in
+            _NSGetExecutablePath(path.baseAddress!, &size)
+        }
+        guard retry == 0 else { return nil }
+    }
+    let path = buffer.withUnsafeBufferPointer { String(validatingUTF8: $0.baseAddress!) }
+    guard let path = path, !path.isEmpty else { return nil }
+    let url = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+    return FileManager.default.isExecutableFile(atPath: url.path) ? url : nil
+}
+
 final class LabRecordLock {
     let handle: FileHandle
 
@@ -42,13 +63,19 @@ final class LabRecordLock {
     }
 }
 
+enum LabRecordLockAttempt {
+    case missing
+    case busy
+    case acquired(LabRecordLock)
+}
+
 struct LabStateDirectory {
     let directory: URL
     let recordName: String
     private let owner: uid_t
 
     private var lockPath: String { directory.appendingPathComponent("transaction.lock").path }
-    private var recordPath: String { directory.appendingPathComponent(recordName).path }
+    var recordPath: String { directory.appendingPathComponent(recordName).path }
 
     static func smc() throws -> LabStateDirectory {
         try LabStateDirectory(
@@ -112,8 +139,8 @@ struct LabStateDirectory {
         return LabRecordLock(descriptor: fd)
     }
 
-    func requireInheritedLock() throws {
-        let failure = LabFailure("The PowerUI worker requires the parent transaction lock.")
+    func requireInheritedLock(worker: String = "PowerUI worker") throws {
+        let failure = LabFailure("The \(worker) requires the parent transaction lock.")
         let inherited = try regularFile(STDIN_FILENO, path: lockPath)
         let probe = open(lockPath, O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard probe >= 0 else { throw failure }
@@ -128,12 +155,33 @@ struct LabStateDirectory {
         }
     }
 
-    func requireNoRecord(recovery: String) throws {
+    func recordExists() throws -> Bool {
         var info = stat()
-        if lstat(recordPath, &info) == 0 {
+        if lstat(recordPath, &info) == 0 { return true }
+        guard errno == ENOENT else { throw Self.fileError("Could not inspect", recordPath) }
+        return false
+    }
+
+    func requireNoRecord(recovery: String) throws {
+        if try recordExists() {
             throw LabFailure("A recovery record already exists. Run \(recovery).")
         }
-        guard errno == ENOENT else { throw Self.fileError("Could not inspect", recordPath) }
+    }
+
+    func tryLockRecord() throws -> LabRecordLockAttempt {
+        let fd = open(recordPath, O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        if fd < 0, errno == ENOENT { return .missing }
+        guard fd >= 0 else { throw Self.fileError("Could not open", recordPath) }
+        do {
+            _ = try regularFile(fd, path: recordPath)
+            if flock(fd, LOCK_EX | LOCK_NB) == 0 { return .acquired(LabRecordLock(descriptor: fd)) }
+            guard errno == EWOULDBLOCK else { throw Self.fileError("Could not lock", recordPath) }
+            _ = close(fd)
+            return .busy
+        } catch {
+            _ = close(fd)
+            throw error
+        }
     }
 
     func createRecord<T: Encodable>(_ record: T) throws {

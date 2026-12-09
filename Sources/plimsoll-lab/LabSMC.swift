@@ -38,7 +38,7 @@ final class LabSMC: SMCBackend {
         }
     }
 
-    func write(_ key: SMCKey, value: SMCByte) throws {
+    func prepareToWrite() throws {
         guard geteuid() == 0 else { throw LabFailure("SMC writes require effective uid 0.") }
         if writer == nil {
             do {
@@ -47,6 +47,10 @@ final class LabSMC: SMCBackend {
                 throw LabFailure("Could not open AppleSMC for writing: \(error)")
             }
         }
+    }
+
+    func write(_ key: SMCKey, value: SMCByte) throws {
+        try prepareToWrite()
         guard let writer = writer else { throw LabFailure("AppleSMC write connection is unavailable.") }
         try writer.write(key, value: value)
     }
@@ -78,7 +82,9 @@ private final class SMCWriteConnection {
 
     func write(_ key: SMCKey, value: SMCByte) throws {
         let size: UInt32 = 1
-        assert((key == .ch0b || key == .ch0c) && size == 1 && (value == .release || value == .inhibit))
+        guard (key == .ch0b || key == .ch0c), size == 1, value == .release || value == .inhibit else {
+            throw SMCHoldError.invalidWrite
+        }
         let keyCode: UInt32
         switch key {
         case .ch0b: keyCode = 0x4348_3042

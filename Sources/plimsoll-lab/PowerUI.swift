@@ -33,6 +33,7 @@ struct PowerUI {
     private struct ListedMethod {
         let method: Method
         let encoding: String?
+        let isClassMethod: Bool
     }
 
     private static let className = "PowerUISmartChargeClient"
@@ -134,6 +135,7 @@ struct PowerUI {
     ) throws -> CheckedPowerUIMethod {
         let name = kind.rawValue
         guard let entries = methods[name], entries.count == 1, let entry = entries.first,
+              entry.isClassMethod == (kind == .alloc),
               let encoding = entry.encoding, MCLEncoding.allows(encoding, for: kind) else {
             throw LabFailure("PowerUI signature refused. \(line(name, methods: methods))", status: 6)
         }
@@ -147,6 +149,7 @@ struct PowerUI {
         var result: [String: [ListedMethod]] = [:]
         var cursor: AnyClass? = type
         while let current: AnyClass = cursor {
+            let isClassMethod = class_isMetaClass(current)
             var count: UInt32 = 0
             if let list = class_copyMethodList(current, &count) {
                 var declared: [String: [ListedMethod]] = [:]
@@ -155,7 +158,8 @@ struct PowerUI {
                     let name = NSStringFromSelector(method_getName(method))
                     let encoding: UnsafePointer<CChar>? = method_getTypeEncoding(method)
                     declared[name, default: []].append(
-                        ListedMethod(method: method, encoding: encoding.map { String(cString: $0) })
+                        ListedMethod(method: method, encoding: encoding.map { String(cString: $0) },
+                                     isClassMethod: isClassMethod)
                     )
                 }
                 free(list)

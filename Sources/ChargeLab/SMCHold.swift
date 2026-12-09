@@ -85,8 +85,20 @@ public struct GuardedSMC {
 
 public protocol HoldClock {
     var now: TimeInterval { get }
+    var wallNow: TimeInterval { get }
     var interrupted: Bool { get }
     func wait(seconds: TimeInterval, interruptible: Bool)
+}
+
+package enum WatchdogAction: Equatable {
+    case exit
+    case wait
+    case restore
+
+    package static func decide(parentAlive: Bool, deadlineReached: Bool, recordPresent: Bool) -> Self {
+        guard recordPresent else { return .exit }
+        return parentAlive && !deadlineReached ? .wait : .restore
+    }
 }
 
 public struct HoldBattery: Encodable {
@@ -131,6 +143,7 @@ public struct HoldResult {
     public enum Stop: Equatable {
         case timeUp
         case signal
+        case clockGap
         case failure(String)
     }
 
@@ -141,6 +154,9 @@ public struct HoldResult {
 }
 
 public struct SMCHold {
+    package static let recoveryCommand = "sudo plimsoll-lab smc-restore"
+    package static let recoveryLines = [recoveryCommand, "restart the Mac if that fails"]
+
     private let smc: GuardedSMC
     private let clock: any HoldClock
     private let battery: () -> HoldBattery
@@ -152,34 +168,37 @@ public struct SMCHold {
     }
 
     public func run(
-        seconds: Int, createRecord: () throws -> Void, armSignals: () throws -> Void,
+        seconds: Int, announceRecovery: ([String]) throws -> Void, prepareInhibit: () throws -> (() -> Void),
+        didRestore: () -> Void = {},
         removeRecord: () throws -> Void, sample: (Int, HoldBattery) -> Void
     ) throws -> HoldResult {
         guard LabCommand.holdSeconds.contains(seconds) else { throw LabUsageError.invalidDuration }
         try verify(.release)
         try requireExternalPower(battery())
 
+        try announceRecovery(Self.recoveryLines)
         let start = clock.now
-        try createRecord()
-        try armSignals()
+        let endInhibitWrites = try prepareInhibit()
 
         var stoppedSamples = 0
         let stop: HoldResult.Stop
         do {
             stop = try inhibit(
-                start: start, seconds: seconds, sample: sample, stoppedSamples: &stoppedSamples
+                start: start, seconds: seconds, endInhibitWrites: endInhibitWrites,
+                sample: sample, stoppedSamples: &stoppedSamples
             )
         } catch {
             stop = .failure(error.localizedDescription)
         }
 
         let restoration = restore(removeRecord: removeRecord)
+        didRestore()
         let resumed = restoration.verified && observeResumption()
         return HoldResult(stop: stop, chargingStopped: stoppedSamples >= 2,
                           chargingResumed: resumed, restore: restoration)
     }
 
-    public func restore(removeRecord: () throws -> Void) -> SMCRestoreResult {
+    public func restore(removeRecord: (() throws -> Void)?) -> SMCRestoreResult {
         var diagnostics: [String] = []
         // One attempt plus up to three retries. Each attempt handles both keys
         // independently so an error on one key cannot prevent release of the other.
@@ -203,6 +222,9 @@ public struct SMCHold {
             }
 
             if verified {
+                guard let removeRecord = removeRecord else {
+                    return SMCRestoreResult(verified: true, recordRemoved: false, diagnostics: diagnostics)
+                }
                 do {
                     try removeRecord()
                     return SMCRestoreResult(verified: true, recordRemoved: true, diagnostics: diagnostics)
@@ -217,22 +239,41 @@ public struct SMCHold {
         return SMCRestoreResult(verified: false, recordRemoved: false, diagnostics: diagnostics)
     }
 
+    package func releaseIsVerified() -> Bool {
+        (try? verify(.release)) != nil
+    }
+
     private func inhibit(
-        start: TimeInterval, seconds: Int, sample: (Int, HoldBattery) -> Void, stoppedSamples: inout Int
+        start: TimeInterval, seconds: Int, endInhibitWrites: () -> Void,
+        sample: (Int, HoldBattery) -> Void, stoppedSamples: inout Int
     ) throws -> HoldResult.Stop {
         let deadline = start + TimeInterval(seconds)
-        try requireExternalPower(battery())
-        for key in SMCKey.allCases {
-            if clock.interrupted { return .signal }
-            if clock.now >= deadline { return .timeUp }
-            try smc.write(key: key.rawValue, size: 1, value: SMCByte.inhibit.rawValue)
+        var lastSample = clock.wallNow
+        do {
+            defer { endInhibitWrites() }
+            try requireExternalPower(battery())
+            for key in SMCKey.allCases {
+                if abs(clock.wallNow - lastSample) > 15 { return .clockGap }
+                if clock.interrupted { return .signal }
+                if clock.now >= deadline { return .timeUp }
+                try smc.write(key: key.rawValue, size: 1, value: SMCByte.inhibit.rawValue)
+            }
         }
+        if abs(clock.wallNow - lastSample) > 15 { return .clockGap }
         try verify(.inhibit)
 
         var nextSample = clock.now + 5
-        while !clock.interrupted, clock.now < deadline {
-            clock.wait(seconds: max(0, min(nextSample, deadline) - clock.now), interruptible: true)
-            if clock.interrupted || clock.now >= deadline { break }
+        while true {
+            let wallNow = clock.wallNow
+            if abs(wallNow - lastSample) > 15 { return .clockGap }
+            if clock.interrupted { return .signal }
+            let now = clock.now
+            if now >= deadline { return .timeUp }
+            if now < nextSample {
+                clock.wait(seconds: min(nextSample, deadline) - now, interruptible: true)
+                continue
+            }
+            lastSample = wallNow
             let readings = battery()
             try requireExternalPower(readings)
             try verify(.inhibit)
@@ -241,7 +282,6 @@ public struct SMCHold {
             sample(Int(elapsed), readings)
             nextSample = clock.now + 5
         }
-        return clock.interrupted ? .signal : .timeUp
     }
 
     private func verify(_ byte: SMCByte) throws {
