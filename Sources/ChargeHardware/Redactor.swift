@@ -93,7 +93,8 @@ struct Redactor {
                     // Fixed enum values and the encoded date are part of the report schema.
                     result[key] = child
                 } else {
-                    result[key] = redactJSONValue(child, redactKeys: key == "rawBatteryProperties")
+                    let redactChildKeys: Bool = key == "rawBatteryProperties" || key == "candidateClasses"
+                    result[key] = redactJSONValue(child, redactKeys: redactChildKeys)
                 }
             }
             return .object(result)

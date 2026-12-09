@@ -75,11 +75,38 @@ public struct NativeLimitPresence: Codable, Equatable {
     public let frameworkLoaded: Bool
     public let classExists: Bool
     public let respondingSelectors: [String]
+    public let instanceSelectorCandidates: [String]
+    public let classSelectorCandidates: [String]
+    public let candidateClasses: [String: Bool]
 
-    public init(frameworkLoaded: Bool, classExists: Bool, respondingSelectors: [String]) {
+    public init(
+        frameworkLoaded: Bool, classExists: Bool, respondingSelectors: [String],
+        instanceSelectorCandidates: [String] = [], classSelectorCandidates: [String] = [],
+        candidateClasses: [String: Bool] = [:]
+    ) {
         self.frameworkLoaded = frameworkLoaded
         self.classExists = classExists
         self.respondingSelectors = respondingSelectors
+        self.instanceSelectorCandidates = instanceSelectorCandidates
+        self.classSelectorCandidates = classSelectorCandidates
+        self.candidateClasses = candidateClasses
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case frameworkLoaded, classExists, respondingSelectors
+        case instanceSelectorCandidates, classSelectorCandidates, candidateClasses
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            frameworkLoaded: try values.decode(Bool.self, forKey: .frameworkLoaded),
+            classExists: try values.decode(Bool.self, forKey: .classExists),
+            respondingSelectors: try values.decode([String].self, forKey: .respondingSelectors),
+            instanceSelectorCandidates: try values.decodeIfPresent([String].self, forKey: .instanceSelectorCandidates) ?? [],
+            classSelectorCandidates: try values.decodeIfPresent([String].self, forKey: .classSelectorCandidates) ?? [],
+            candidateClasses: try values.decodeIfPresent([String: Bool].self, forKey: .candidateClasses) ?? [:]
+        )
     }
 }
 

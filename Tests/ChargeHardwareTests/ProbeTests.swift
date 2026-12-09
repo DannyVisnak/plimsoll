@@ -40,11 +40,20 @@ final class ProbeTests: XCTestCase {
             pmsetBatteryLimit: CommandOutput(stdout: "", stderr: "unsupported", exitCode: 1),
             smcCandidates: routes,
             nativeLimit: NativeLimitPresence(
-                frameworkLoaded: true, classExists: true, respondingSelectors: ["isMCLSupported"]
+                frameworkLoaded: true, classExists: true, respondingSelectors: ["isMCLSupported"],
+                instanceSelectorCandidates: ["isMCLSupported", "setMCLLimit:error:"],
+                classSelectorCandidates: ["isSmartChargingEnabled"],
+                candidateClasses: [
+                    "PowerUISmartChargeClient": true, "PowerUIMCLClient": false,
+                    "PowerUIChargeLimitClient": false, "PowerUISmartChargeManager": true
+                ]
             ),
             shortcutsAvailable: true,
             namedConflicts: ["Sail"],
-            verdicts: ["Native limit interface: present", "Legacy charge keys: candidates CH0B (2 bytes)"]
+            verdicts: [
+                "Native limit interface: class present, setter candidates: 1",
+                "Legacy charge keys: candidates CH0B (2 bytes)"
+            ]
         )
 
         let redactor = Redactor(homeDirectories: [], userNames: [], hostNames: [], deviceIdentifiers: [])
@@ -58,6 +67,28 @@ final class ProbeTests: XCTestCase {
         let raw = try XCTUnwrap(object["rawBatteryProperties"] as? [String: Any])
         XCTAssertEqual(raw["CurrentCapacity"] as? Int, 71)
         XCTAssertEqual(raw["ExternalConnected"] as? Bool, true)
+
+        let textData = try ReportRendering.render(report, json: false, redactor: redactor)
+        let human = String(decoding: textData, as: UTF8.self)
+        XCTAssertTrue(human.contains("Native limit selectors (names only, never called)"))
+        XCTAssertTrue(human.contains("Instance selectors: isMCLSupported, setMCLLimit:error:"))
+        XCTAssertTrue(human.contains("Class selectors: isSmartChargingEnabled"))
+        XCTAssertTrue(human.contains("PowerUISmartChargeClient: yes"))
+        XCTAssertTrue(human.contains("PowerUIMCLClient: no"))
+    }
+
+    func testNativeLimitPresenceDecodesAndRoundTripsLegacyJSON() throws {
+        let legacy = Data(#"{"frameworkLoaded":true,"classExists":true,"respondingSelectors":["isMCLSupported"]}"#.utf8)
+        let decoder = JSONDecoder()
+        let presence = try decoder.decode(NativeLimitPresence.self, from: legacy)
+        XCTAssertTrue(presence.frameworkLoaded)
+        XCTAssertTrue(presence.classExists)
+        XCTAssertEqual(presence.respondingSelectors, ["isMCLSupported"])
+        XCTAssertEqual(presence.instanceSelectorCandidates, [])
+        XCTAssertEqual(presence.classSelectorCandidates, [])
+        XCTAssertEqual(presence.candidateClasses, [:])
+        let encoded = try JSONEncoder().encode(presence)
+        XCTAssertEqual(try decoder.decode(NativeLimitPresence.self, from: encoded), presence)
     }
 
     func testRedactionReplacesHomeAndRemovesDeviceAndUserIdentifiers() {
@@ -144,7 +175,12 @@ final class ProbeTests: XCTestCase {
             pmsetBattery: output,
             pmsetBatteryLimit: output,
             smcCandidates: [route],
-            nativeLimit: NativeLimitPresence(frameworkLoaded: true, classExists: true, respondingSelectors: [sensitive]),
+            nativeLimit: NativeLimitPresence(
+                frameworkLoaded: true, classExists: true, respondingSelectors: [sensitive],
+                instanceSelectorCandidates: ["instance \(sensitive)"],
+                classSelectorCandidates: ["class \(sensitive)"],
+                candidateClasses: ["candidate \(sensitive)": true]
+            ),
             shortcutsAvailable: true,
             namedConflicts: [sensitive],
             verdicts: [sensitive]
@@ -167,6 +203,9 @@ final class ProbeTests: XCTestCase {
                 XCTAssertEqual(decoded.rawBatteryProperties["field *** ~"], .array([
                     .string("*** | *** | ~ | *** | *** | ***"), .object([:])
                 ]))
+                XCTAssertEqual(decoded.nativeLimit.instanceSelectorCandidates, ["instance *** | *** | ~ | *** | *** | ***"])
+                XCTAssertEqual(decoded.nativeLimit.classSelectorCandidates, ["class *** | *** | ~ | *** | *** | ***"])
+                XCTAssertEqual(decoded.nativeLimit.candidateClasses, ["candidate *** | *** | ~ | *** | *** | ***": true])
             }
         }
     }
@@ -238,10 +277,25 @@ final class ProbeTests: XCTestCase {
         ]
         XCTAssertEqual(CapabilityProbe.verdicts(
             nativeLimit: NativeLimitPresence(
-                frameworkLoaded: true, classExists: true, respondingSelectors: ["currentMCLLimit"]
+                frameworkLoaded: true, classExists: true, respondingSelectors: ["currentMCLLimit"],
+                instanceSelectorCandidates: ["currentMCLLimit", "resetMCLLimit:"]
             ),
             candidates: candidates
-        ), ["Native limit interface: present", "Legacy charge keys: candidates CHTE (4 bytes)"])
+        ), [
+            "Native limit interface: class present, no setter candidate found",
+            "Legacy charge keys: candidates CHTE (4 bytes)"
+        ])
+    }
+
+    func testNativeVerdictCountsDistinctSetterNamesAcrossInstanceAndClassCandidates() {
+        let presence = NativeLimitPresence(
+            frameworkLoaded: true, classExists: true, respondingSelectors: [],
+            instanceSelectorCandidates: ["resetTopOff:", "setMCLLimit:error:"],
+            classSelectorCandidates: ["setMCLLimit:error:", "setSmartChargingEnabled:"]
+        )
+        XCTAssertEqual(CapabilityProbe.verdicts(nativeLimit: presence, candidates: []), [
+            "Native limit interface: class present, setter candidates: 2", "Legacy charge keys: none readable"
+        ])
     }
 
     func testSMCCandidatePreservesMetadataForZeroSizeAndReadFailure() {
@@ -280,6 +334,34 @@ final class ProbeTests: XCTestCase {
         )
     }
 
+    func testSelectorCandidatesFilterKeywordsAndClassifySetterNames() {
+        let cases: [(name: String, candidate: Bool, setter: Bool)] = [
+            ("isMCLSupported", true, false),
+            ("setMCLLimit:error:", true, true),
+            ("limit", true, false),
+            ("currentChargeLimit", true, false),
+            ("resetTopOff:", true, false),
+            ("isSmartChargingEnabled", true, false),
+            ("setManualCharge:", true, true),
+            ("SetTopOff:", true, false),
+            ("setUnrelated:", false, false),
+            ("init", false, false)
+        ]
+        let names: [String] = cases.map { $0.name }
+        let candidates = PrivatePresenceCheck.selectorCandidates(from: names + Array(names.reversed()))
+        XCTAssertEqual(candidates, cases.filter { $0.candidate }.map { $0.name }.sorted())
+        XCTAssertEqual(
+            candidates.filter(PrivatePresenceCheck.isSetterCandidate),
+            cases.filter { $0.setter }.map { $0.name }.sorted()
+        )
+    }
+
+    func testSelectorCandidatesSortBeforeApplyingTheCap() {
+        let selectors: [String] = (100..<190).reversed().map { "limit\($0)" }
+        let expected: [String] = (100..<180).map { "limit\($0)" }
+        XCTAssertEqual(PrivatePresenceCheck.selectorCandidates(from: selectors + selectors), expected)
+    }
+
     func testConflictMatchingIsCaseInsensitiveAndReturnsOnlyNames() {
         XCTAssertEqual(CapabilityProbe.conflictNames(
             processList: "/Library/Application Support/AlDente/AlDente\n/usr/local/bin/batt\n/bin/ps\n",
@@ -288,7 +370,47 @@ final class ProbeTests: XCTestCase {
         ), ["AlDente", "BCLM", "Sail", "batt", "battery-toolkit", "com.example.BatFi"])
     }
 
-    func testSourcesContainNoSMCWriteSelectorsOrCallsToPowerUISetters() throws {
+    func testConflictMatchingRequiresWholeComponentsAndExcludesAppleNames() {
+        let cases: [(input: String, expected: [String])] = [
+            ("BatteriesAvocadoWidgetExtension", []),
+            ("batt", ["batt"]),
+            ("cc.chlc.batt.plist", ["cc.chlc.batt"]),
+            ("/Library/LaunchDaemons/cc.chlc.batt.plist", ["cc.chlc.batt"]),
+            ("AlDente", ["AlDente"]),
+            ("com.apphousekitchen.aldente-pro.helper.plist", ["com.apphousekitchen.aldente-pro.helper"]),
+            ("org.apphousekitchen.helper.plist", ["org.apphousekitchen.helper"]),
+            ("org.otherapphousekitchen.helper.plist", []),
+            ("battery-toolkit", ["battery-toolkit"]),
+            ("com.example.batterytoolkit-helper.PLIST", ["com.example.batterytoolkit-helper"]),
+            ("com.apple.batteryintelligenced", []),
+            ("COM.Apple.batt.plist", []),
+            ("wholesail", []),
+            ("sail", ["sail"]),
+            ("start-sail_end", ["start-sail_end"]),
+            ("start batfi end", ["start batfi end"]),
+            ("start+sail+end", [])
+        ]
+        for (input, expected) in cases {
+            XCTAssertEqual(CapabilityProbe.conflictNames(processList: input, launchFileNames: []), expected, input)
+            XCTAssertEqual(CapabilityProbe.conflictNames(processList: "", launchFileNames: [input]), expected, input)
+        }
+        XCTAssertEqual(CapabilityProbe.conflictNames(processList: "", launchFileNames: ["sail\n.plist"]), [])
+    }
+
+    func testConflictMatchingRejectsSystemProcessesBeforeExtractingTheirNames() {
+        let cases: [(path: String, expected: [String])] = [
+            ("/System/Library/CoreServices/batteryd", []),
+            ("/System/Library/CoreServices/batt", []),
+            ("/Library/Application Support/AlDente/bin/helper", []),
+            ("/Users/example/System/bin/batt", ["batt"]),
+            ("  /opt/local/bin/batt  ", ["batt"])
+        ]
+        for (path, expected) in cases {
+            XCTAssertEqual(CapabilityProbe.conflictNames(processList: path, launchFileNames: []), expected, path)
+        }
+    }
+
+    func testSourcesContainNoSMCWriteSelectorsOrCallsToPowerUI() throws {
         let sourceDirectory = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources", isDirectory: true)
@@ -298,8 +420,10 @@ final class ProbeTests: XCTestCase {
         let patterns = [
             #"\b\w*(?:write_?key|key_?write|smc\w*write|write\w*smc|write\w*selector)\w*\b"#,
             #"\bfunc\s+write\s*\(\s*(?:_\s+)?key\b"#,
-            #"\bsetMCLLimit\s*\("#,
-            #"\bperform(?:Selector)?\s*\("#
+            #"\b(?:setMCLLimit|isMCLSupported|currentMCLLimit)\s*\("#,
+            #"\bPowerUI\w*\s*(?:\(|\.\s*\w+\s*\()"#,
+            #"\bperform\s*\("#,
+            #"\b(?:performSelector\w*|objc_msgSend\w*|NSInvocation)\b"#
         ]
         var scanned = 0
 
@@ -311,6 +435,12 @@ final class ProbeTests: XCTestCase {
                 XCTAssertNil(
                     source.range(of: pattern, options: [.regularExpression, .caseInsensitive]),
                     "Disallowed source pattern \(pattern) in \(file.lastPathComponent)"
+                )
+            }
+            if source.contains("NSClassFromString") {
+                XCTAssertNil(
+                    source.range(of: #"\.\s*(?:init|instancesRespond)\s*\("#, options: .regularExpression),
+                    "Calling initializers or querying a dynamically loaded class in \(file.lastPathComponent)"
                 )
             }
         }

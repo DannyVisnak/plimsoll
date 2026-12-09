@@ -6,6 +6,14 @@ public struct CapabilityProbe {
         "CH0B", "CH0C", "CHTE", "CHIE", "CH0I", "CH0J", "CHWA", "BCLM",
         "ACLC", "BRSC", "B0CT", "TB0T", "bfD0", "bfE0", "bfF0"
     ]
+    private static let conflictNamePattern: String = {
+        let tokens: [String] = [
+            "aldente", "batt", "sail", "batfi", "battery-toolkit", "batterytoolkit", "bclm",
+            "apphousekitchen", "cc.chlc.batt"
+        ]
+        let alternatives: String = tokens.map { NSRegularExpression.escapedPattern(for: $0) }.joined(separator: "|")
+        return #"(?:\A|[. _-])(?:"# + alternatives + #")(?:\z|[. _-])"#
+    }()
 
     public init() {}
 
@@ -96,8 +104,15 @@ public struct CapabilityProbe {
     }
 
     static func verdicts(nativeLimit: NativeLimitPresence, candidates: [RouteCandidate]) -> [String] {
-        let nativePresent = nativeLimit.frameworkLoaded && nativeLimit.classExists &&
-            !nativeLimit.respondingSelectors.isEmpty
+        let native: String
+        if nativeLimit.frameworkLoaded && nativeLimit.classExists {
+            let selectors: Set<String> = Set(nativeLimit.instanceSelectorCandidates + nativeLimit.classSelectorCandidates)
+            let setterCount: Int = selectors.filter(PrivatePresenceCheck.isSetterCandidate).count
+            native = setterCount == 0 ? "class present, no setter candidate found" :
+                "class present, setter candidates: \(setterCount)"
+        } else {
+            native = "absent"
+        }
         let readable: [String] = candidates.compactMap { (candidate: RouteCandidate) -> String? in
             guard candidate.status == .present, let size = candidate.size else { return nil }
             let unit: String = size == 1 ? "byte" : "bytes"
@@ -105,37 +120,37 @@ public struct CapabilityProbe {
         }
         let legacy = readable.isEmpty ? "none readable" : "candidates " + readable.joined(separator: ", ")
         return [
-            "Native limit interface: \(nativePresent ? "present" : "absent")",
+            "Native limit interface: \(native)",
             "Legacy charge keys: \(legacy)"
         ]
     }
 
     static func conflictNames(processList: String, launchFileNames: [String]) -> [String] {
-        let needles = ["aldente", "batt", "sail", "batfi", "battery-toolkit", "bclm"]
         let commands: [Substring] = processList.split { (character: Character) -> Bool in
             character.isNewline
         }
-        let runningNames: [String] = commands.map { (line: Substring) -> String in
+        let runningNames: [String] = commands.compactMap { (line: Substring) -> String? in
             let command: String = String(line).trimmingCharacters(in: .whitespaces)
-            let path: NSString = command as NSString
-            return path.lastPathComponent
+            guard !command.lowercased().hasPrefix("/system/") else { return nil }
+            return conflictName(for: command)
         }
-        let launchNames: [String] = launchFileNames.map { (fileName: String) -> String in
-            let path: NSString = fileName as NSString
-            let label: NSString = path.lastPathComponent as NSString
-            if label.pathExtension.lowercased() == "plist" { return label.deletingPathExtension }
-            return label as String
-        }
-        let matches: [String] = (runningNames + launchNames).filter { (name: String) -> Bool in
-            let lower: String = name.lowercased()
-            return needles.contains { (needle: String) -> Bool in lower.contains(needle) }
-        }
-        return Set(matches).sorted()
+        let launchNames: [String] = launchFileNames.compactMap { conflictName(for: $0) }
+        return Set(runningNames + launchNames).sorted()
+    }
+
+    private static func conflictName(for path: String) -> String? {
+        let component: NSString = (path as NSString).lastPathComponent as NSString
+        let name: String = component.pathExtension.lowercased() == "plist" ?
+            component.deletingPathExtension : component as String
+        let lower: String = name.lowercased()
+        guard !lower.hasPrefix("com.apple."),
+              lower.range(of: conflictNamePattern, options: .regularExpression) != nil else { return nil }
+        return name
     }
 
     private static func findConflicts() -> [String] {
         let manager = FileManager.default
-        let processList = ReadOnlyProcess.run("/bin/ps", ["-axo", "comm"])
+        let processList = ReadOnlyProcess.run("/bin/ps", ["-axo", "comm="])
         let directories = ["/Library/LaunchDaemons", "/Library/LaunchAgents", NSHomeDirectory() + "/Library/LaunchAgents"]
         let launchFileNames = directories.flatMap { (try? manager.contentsOfDirectory(atPath: $0)) ?? [] }
         return conflictNames(processList: processList.stdout, launchFileNames: launchFileNames)

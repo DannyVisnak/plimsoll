@@ -56,17 +56,25 @@ enum ReportRendering {
             lines.append(candidateLine(candidate, redactor: redactor))
         }
         let native = report.nativeLimit
-        let selectors = native.respondingSelectors.isEmpty ? "none" : native.respondingSelectors.joined(separator: ", ")
-        let conflicts = report.namedConflicts.isEmpty ? "none" : report.namedConflicts.joined(separator: ", ")
         lines += [
             "",
             "Native-limit presence",
             "  PowerUI framework loaded: \(yesNo(native.frameworkLoaded))",
             "  PowerUISmartChargeClient class present: \(yesNo(native.classExists))",
-            "  Selectors recognized by instances: \(selectors)",
+            "  Selectors recognized by instances: \(names(native.respondingSelectors))",
+            "",
+            "Native limit selectors (names only, never called)",
+            "  Instance selectors: \(names(native.instanceSelectorCandidates))",
+            "  Class selectors: \(names(native.classSelectorCandidates))"
+        ]
+        let classes: [String] = native.candidateClasses.sorted { $0.key < $1.key }.map { entry in
+            "\(entry.key): \(yesNo(entry.value))"
+        }
+        lines += [
+            "  Candidate classes: \(classes.isEmpty ? "unavailable" : classes.joined(separator: ", "))",
             "",
             "Shortcuts executable: \(report.shortcutsAvailable ? "present" : "absent")",
-            "Named conflicts: \(conflicts)",
+            "Named conflicts: \(names(report.namedConflicts))",
             ""
         ] + report.verdicts
         return lines.joined(separator: "\n") + "\n"
@@ -116,6 +124,10 @@ enum ReportRendering {
 
     private static func display<T>(_ value: T?) -> String {
         value.map { String(describing: $0) } ?? "unavailable"
+    }
+
+    private static func names(_ values: [String]) -> String {
+        values.isEmpty ? "none" : values.joined(separator: ", ")
     }
 
     private static func yesNo(_ value: Bool) -> String {
