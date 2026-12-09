@@ -42,7 +42,7 @@ public enum SMCHoldError: LocalizedError {
         case .missingKey(let key): return "\(key.rawValue) is missing."
         case .wrongSize(let key, let size): return "\(key.rawValue) has size \(size). Exactly one byte is required."
         case .readback(let key, let expected, let actual):
-            return "\(key.rawValue) expected \(smcHex([expected.rawValue]) but read \(actual)."
+            return "\(key.rawValue) expected \(smcHex([expected.rawValue])) but read \(actual)."
         case .externalPowerRequired: return "External power must be connected and readable."
         }
     }
