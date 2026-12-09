@@ -1,0 +1,110 @@
+name: CI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-26]
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift --version
+      - run: swift build
+      - run: swift test
+
+      - name: Locate the built probe
+        id: executable
+        run: |
+          name="$(swift package dump-package | python3 -c 'import json, sys; print(next(product["name"] for product in json.load(sys.stdin)["products"] if "executable" in product["type"]))')"
+          printf 'path=%s/%s\n' "$(swift build --show-bin-path)" "$name" >> "$GITHUB_OUTPUT"
+
+      - name: Check CLI arguments
+        env:
+          PROBE: ${{ steps.executable.outputs.path }}
+        run: |
+          check_dir="$(mktemp -d .cli-check.XXXXXX)"
+          trap 'rm -rf "$check_dir"' EXIT
+
+          expect_status() {
+            local expected="$1"
+            shift
+            local actual=0
+            "$PROBE" "$@" > "$check_dir/stdout" 2> "$check_dir/stderr" || actual="$?"
+            if [ "$actual" -ne "$expected" ]; then
+              printf 'Expected exit %s for %s, got %s\n' "$expected" "$*" "$actual" >&2
+              exit 1
+            fi
+          }
+
+          "$PROBE" --help > "$check_dir/help"
+          grep -Fx "USAGE: ${PROBE##*/} <command> [options]" "$check_dir/help"
+          grep -Fx '  doctor              Check what this Mac supports (read-only)' "$check_dir/help"
+          "$PROBE" help | cmp - "$check_dir/help"
+          "$PROBE" -h | cmp - "$check_dir/help"
+          "$PROBE" doctor --help > "$check_dir/doctor-help"
+          grep -Fx "USAGE: ${PROBE##*/} doctor [--json] [--out <path>]" "$check_dir/doctor-help"
+          "$PROBE" help doctor | cmp - "$check_dir/doctor-help"
+          "$PROBE" --version | grep -E "^${PROBE##*/} [0-9]+\.[0-9]+\.[0-9]+$"
+
+          expect_status 2
+          expect_status 2 unknown-command
+          expect_status 2 --json
+          expect_status 2 doctor --bogus
+          expect_status 2 doctor --json --json
+          expect_status 2 doctor --out
+          expect_status 2 doctor --out ""
+          expect_status 2 doctor --out --json
+          expect_status 2 doctor --out first --out second
+          expect_status 2 doctor --help --json
+
+          for command in status set full restore uninstall; do
+            if grep -Eq "^  ${command}([[:space:]]|$)" "$check_dir/help"; then
+              printf 'Unavailable command listed in help: %s\n' "$command" >&2
+              exit 1
+            fi
+            expect_status 3 "$command"
+            test ! -s "$check_dir/stdout"
+            printf "%s: '%s' is not available in this build yet.\n" "${PROBE##*/}" "$command" |
+              cmp - "$check_dir/stderr"
+          done
+
+      - name: Run the built probe
+        continue-on-error: true
+        env:
+          PROBE: ${{ steps.executable.outputs.path }}
+          PROBE_REPORT: probe-${{ matrix.runner }}.json
+        run: |
+          json_output="$("$PROBE" doctor --json --out "$PROBE_REPORT")"
+          printf '%s\n' "$json_output"
+          printf '%s\n' "$json_output" | cmp - "$PROBE_REPORT"
+          python3 - "$PROBE_REPORT" <<'PY'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as file:
+              report = json.load(file)
+          assert list(report) == sorted(report)
+          assert len(report["smcCandidates"]) == 15
+          PY
+          human_output="$("$PROBE" doctor)"
+          grep -F 'Native limit interface:' <<< "$human_output"
+          grep -F 'Legacy charge keys:' <<< "$human_output"
+
+      - name: Upload the probe report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.runner }}
+          path: probe-${{ matrix.runner }}.json
+          retention-days: 7
