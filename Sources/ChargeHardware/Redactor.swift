@@ -92,8 +92,15 @@ struct Redactor {
                 } else if key == "source" || key == "status" || key == "timestamp" {
                     // Fixed enum values and the encoded date are part of the report schema.
                     result[key] = child
+                } else if key == "candidateClasses", case .object(let classes) = child {
+                    var redactedClasses: [String: PropertyValue] = [:]
+                    for className in classes.keys.sorted() {
+                        guard let exists = classes[className] else { continue }
+                        redactedClasses[text(className)] = redactJSONValue(exists, redactKeys: false)
+                    }
+                    result[key] = .object(redactedClasses)
                 } else {
-                    let redactChildKeys: Bool = key == "rawBatteryProperties" || key == "candidateClasses"
+                    let redactChildKeys: Bool = key == "rawBatteryProperties"
                     result[key] = redactJSONValue(child, redactKeys: redactChildKeys)
                 }
             }
