@@ -22,11 +22,17 @@ jobs:
       - run: swift --version
       - run: swift build
       - run: swift test
+      - run: swift build --product plimsoll-lab
+
+      - name: Smoke test lab help and PowerUI metadata
+        run: |
+          swift run plimsoll-lab --help
+          swift run plimsoll-lab mcl-info
 
       - name: Locate the built probe
         id: executable
         run: |
-          name="$(swift package dump-package | python3 -c 'import json, sys; print(next(product["name"] for product in json.load(sys.stdin)["products"] if "executable" in product["type"]))')"
+          name=plimsoll
           printf 'path=%s/%s\n' "$(swift build --show-bin-path)" "$name" >> "$GITHUB_OUTPUT"
 
       - name: Check CLI arguments

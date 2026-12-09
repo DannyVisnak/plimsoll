@@ -542,7 +542,7 @@ final class ProbeTests: XCTestCase {
         let patterns = [
             #"\b\w*(?:write_?key|key_?write|smc\w*write|write\w*smc|write\w*selector)\w*\b"#,
             #"\bfunc\s+write\s*\(\s*(?:_\s+)?key\b"#,
-            #"\b(?:setMCLLimit|isMCLSupported|currentMCLLimit)\s*\("#,
+            #"\b(?:setMCLLimit|enableMCL|disableMCL|temporarilyDisableMCL|isMCLSupported|isMCLCurrentlyEnabled|getMCLLimitWithError|currentMCLLimit|currentChargeLimit)\s*\("#,
             #"\bPowerUI\w*\s*(?:\(|\.\s*\w+\s*\()"#,
             #"\bperform\s*\("#,
             #"\b(?:performSelector\w*|objc_msgSend\w*|NSInvocation|unsafeBitCast|method_getImplementation|class_getMethodImplementation)\b"#,
@@ -552,6 +552,11 @@ final class ProbeTests: XCTestCase {
         var scanned = 0
 
         for case let file as URL in files {
+            if file.deletingLastPathComponent().path == sourceDirectory.path,
+               ["ChargeLab", "plimsoll-lab"].contains(file.lastPathComponent) {
+                files.skipDescendants()
+                continue
+            }
             guard try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { continue }
             let source = try String(contentsOf: file, encoding: .utf8)
             scanned += 1
@@ -563,6 +568,28 @@ final class ProbeTests: XCTestCase {
             }
         }
 
+        XCTAssertGreaterThan(scanned, 0)
+    }
+
+    func testPlimsollSourcesDoNotReferenceTheLab() throws {
+        let directory = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources", isDirectory: true)
+            .appendingPathComponent("plimsoll", isDirectory: true)
+        let files = try XCTUnwrap(FileManager.default.enumerator(
+            at: directory, includingPropertiesForKeys: [.isRegularFileKey]
+        ))
+        var scanned = 0
+        let labReference = #"ChargeLab|plimsoll[-_]lab|smc-(?:read|hold|restore)|mcl-(?:info|read|set|restore)"#
+        for case let file as URL in files {
+            guard try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { continue }
+            let source = try String(contentsOf: file, encoding: .utf8)
+            XCTAssertNil(
+                source.range(of: labReference, options: [.regularExpression, .caseInsensitive]),
+                "Lab reference in \(file.lastPathComponent)"
+            )
+            scanned += 1
+        }
         XCTAssertGreaterThan(scanned, 0)
     }
 }

@@ -10,17 +10,25 @@ let package = Package(
     products: [
         .library(name: "ChargeCore", targets: ["ChargeCore"]),
         .library(name: "ChargeHardware", targets: ["ChargeHardware"]),
-        .executable(name: executableName, targets: [executableName])
+        .library(name: "ChargeLab", targets: ["ChargeLab"]),
+        .executable(name: executableName, targets: [executableName]),
+        .executable(name: "plimsoll-lab", targets: ["plimsoll-lab"])
     ],
     targets: [
         .target(name: "ChargeCore"),
         .target(name: "ChargeHardware", dependencies: ["ChargeCore"]),
+        .target(name: "ChargeLab"),
         .executableTarget(
             name: executableName,
             dependencies: ["ChargeCore", "ChargeHardware"]
         ),
+        .executableTarget(
+            name: "plimsoll-lab",
+            dependencies: ["ChargeCore", "ChargeHardware", "ChargeLab"]
+        ),
         .testTarget(name: "ChargeCoreTests", dependencies: ["ChargeCore"]),
         .testTarget(name: "ChargeHardwareTests", dependencies: ["ChargeCore", "ChargeHardware"]),
+        .testTarget(name: "ChargeLabTests", dependencies: ["ChargeLab"]),
         .testTarget(name: "PlimsollTests", dependencies: [.byName(name: executableName)])
     ],
     swiftLanguageVersions: [.v5]

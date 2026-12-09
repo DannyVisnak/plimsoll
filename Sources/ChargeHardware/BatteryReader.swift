@@ -11,7 +11,7 @@ public struct BatteryReader {
         Self.snapshot(from: registryProperties(), timestamp: Date())
     }
 
-    func registryProperties() -> [String: Any]? {
+    package func registryProperties() -> [String: Any]? {
         Self.registryProperties(matching: "AppleSmartBattery")
     }
 
@@ -55,7 +55,7 @@ public struct BatteryReader {
         )
     }
 
-    private static func capacityPercent(from properties: [String: Any]) -> Int? {
+    package static func capacityPercent(from properties: [String: Any]) -> Int? {
         // VERIFY-ON-MAC: Confirm the paired raw and relative capacity readings on Apple silicon.
         let rawCurrent = integer(properties["AppleRawCurrentCapacity"])
         let rawMaximum = integer(properties["AppleRawMaxCapacity"])
