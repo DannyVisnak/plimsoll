@@ -147,7 +147,7 @@ enum PrivatePresenceCheck {
     private static func protocolNames(on cls: AnyClass) -> [String] {
         var count: UInt32 = 0
         guard let protocols = class_copyProtocolList(cls, &count) else { return [] }
-        defer { free(protocols) }
+        defer { free(UnsafeMutableRawPointer(protocols)) }
 
         var names: [String] = []
         for index in 0..<Int(count) {
