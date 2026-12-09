@@ -170,7 +170,7 @@ public struct SMCHold {
     public func run(
         seconds: Int, announceRecovery: ([String]) throws -> Void, prepareInhibit: () throws -> (() -> Void),
         didRestore: () -> Void = {},
-        removeRecord: () throws -> Void, sample: (Int, HoldBattery) -> Void
+        removeRecord: @escaping () throws -> Void, sample: (Int, HoldBattery) -> Void
     ) throws -> HoldResult {
         guard LabCommand.holdSeconds.contains(seconds) else { throw LabUsageError.invalidDuration }
         try verify(.release)
