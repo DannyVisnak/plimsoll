@@ -46,6 +46,19 @@ final class ProbeTests: XCTestCase {
                 candidateClasses: [
                     "PowerUISmartChargeClient": true, "PowerUIMCLClient": false,
                     "PowerUIChargeLimitClient": false, "PowerUISmartChargeManager": true
+                ],
+                classDetails: [
+                    "PowerUISmartChargeClient": NativeClassDetails(
+                        superclass: "NSObject", protocols: ["ExampleProtocol"],
+                        initializers: ["initWithQueue:", "sharedClient"],
+                        selectorEncodings: [
+                            "initWithQueue:": "@24@0:8@16", "sharedClient": "@16@0:8",
+                            "setMCLLimit:error:": "B28@0:8i16^@20"
+                        ]
+                    ),
+                    "PowerUISmartChargeManager": NativeClassDetails(
+                        initializers: ["sharedManager"], selectorEncodings: ["sharedManager": "@16@0:8"]
+                    )
                 ]
             ),
             shortcutsAvailable: true,
@@ -75,6 +88,12 @@ final class ProbeTests: XCTestCase {
         XCTAssertTrue(human.contains("Class selectors: isSmartChargingEnabled"))
         XCTAssertTrue(human.contains("PowerUISmartChargeClient: yes"))
         XCTAssertTrue(human.contains("PowerUIMCLClient: no"))
+        XCTAssertTrue(human.contains("Native class metadata"))
+        XCTAssertTrue(human.contains("Superclass: NSObject"))
+        XCTAssertTrue(human.contains("Protocols: ExampleProtocol"))
+        XCTAssertTrue(human.contains("Initializers: initWithQueue:, sharedClient"))
+        XCTAssertTrue(human.contains("setMCLLimit:error: = B28@0:8i16^@20"))
+        XCTAssertTrue(human.contains("sharedManager = @16@0:8"))
     }
 
     func testNativeLimitPresenceDecodesAndRoundTripsLegacyJSON() throws {
@@ -87,8 +106,68 @@ final class ProbeTests: XCTestCase {
         XCTAssertEqual(presence.instanceSelectorCandidates, [])
         XCTAssertEqual(presence.classSelectorCandidates, [])
         XCTAssertEqual(presence.candidateClasses, [:])
+        XCTAssertNil(presence.classDetails)
         let encoded = try JSONEncoder().encode(presence)
         XCTAssertEqual(try decoder.decode(NativeLimitPresence.self, from: encoded), presence)
+    }
+
+    func testNativeClassDetailsDecodesSparseMetadataWithDefaults() throws {
+        let data = Data(#"{"superclass":"NSObject"}"#.utf8)
+        let details = try JSONDecoder().decode(NativeClassDetails.self, from: data)
+        XCTAssertEqual(details, NativeClassDetails(superclass: "NSObject"))
+    }
+
+    func testFinalRedactionPreservesTheExactFixtureVerdict() throws {
+        let expected = "Legacy charge keys: candidates CH0B (1 byte), CH0C (1 byte), ..."
+        let verdicts = ["Native limit interface: absent", expected]
+        // A host name can coincide with a fixed word in the verdict.
+        let redactor = Redactor(homeDirectories: [], userNames: [], hostNames: ["keys"], deviceIdentifiers: [])
+        try assertRenderedVerdicts(verdicts, expected: verdicts, redactor: redactor)
+    }
+
+    func testFinalRedactionPreservesIdentityFreeGeneratedVerdictLines() throws {
+        let verdicts = CapabilityProbe.verdicts(
+            nativeLimit: NativeLimitPresence(frameworkLoaded: false, classExists: false, respondingSelectors: []),
+            candidates: [
+                RouteCandidate(key: "CH0B", status: .present, size: 1, type: "flag"),
+                RouteCandidate(key: "CH0C", status: .present, size: 1, type: "flag")
+            ]
+        )
+        let redactor = Redactor(
+            homeDirectories: ["/Users/fixture-user"], userNames: ["fixture-user"],
+            hostNames: ["fixture-mac.local"], deviceIdentifiers: ["FIXTURE-IDENTIFIER"]
+        )
+        try assertRenderedVerdicts(verdicts, expected: verdicts, redactor: redactor)
+    }
+
+    func testFinalRedactionStillScrubsIdentityValuesInVerdicts() throws {
+        let verdicts = ["Legacy charge keys: candidates CH0B (1 byte), FIXTURE-ID (1 byte)", "fixture-user"]
+        let expected = ["Legacy charge keys: candidates CH0B (1 byte), *** (1 byte)", "***"]
+        let redactor = Redactor(
+            homeDirectories: [], userNames: ["fixture-user"], hostNames: [], deviceIdentifiers: ["FIXTURE-ID"]
+        )
+        try assertRenderedVerdicts(verdicts, expected: expected, redactor: redactor)
+    }
+
+    private func assertRenderedVerdicts(_ verdicts: [String], expected: [String], redactor: Redactor) throws {
+        let report = ProbeReport(
+            machine: MachineInfo(
+                modelIdentifier: nil, chipBrand: nil, macOSVersion: nil,
+                macOSBuild: nil, systemFirmwareVersion: nil, isVirtualMachine: nil
+            ),
+            battery: nil, rawBatteryProperties: [:],
+            pmsetBattery: CommandOutput(stdout: "", stderr: "", exitCode: nil),
+            pmsetBatteryLimit: CommandOutput(stdout: "", stderr: "", exitCode: nil),
+            smcCandidates: [],
+            nativeLimit: NativeLimitPresence(frameworkLoaded: false, classExists: false, respondingSelectors: []),
+            shortcutsAvailable: false, namedConflicts: [], verdicts: verdicts
+        )
+        let textData = try ReportRendering.render(report, json: false, redactor: redactor)
+        let lines = String(decoding: textData, as: UTF8.self).split(separator: "\n").map { String($0) }
+        XCTAssertEqual(Array(lines.suffix(expected.count)), expected)
+        let jsonData = try ReportRendering.render(report, json: true, redactor: redactor)
+        let object = try XCTUnwrap(try JSONSerialization.jsonObject(with: jsonData) as? [String: Any])
+        XCTAssertEqual(object["verdicts"] as? [String], expected)
     }
 
     func testRedactionReplacesHomeAndRemovesDeviceAndUserIdentifiers() {
@@ -179,7 +258,13 @@ final class ProbeTests: XCTestCase {
                 frameworkLoaded: true, classExists: true, respondingSelectors: [sensitive],
                 instanceSelectorCandidates: ["instance \(sensitive)"],
                 classSelectorCandidates: ["class \(sensitive)"],
-                candidateClasses: ["candidate \(sensitive)": true]
+                candidateClasses: ["candidate \(sensitive)": true],
+                classDetails: [
+                    "class \(sensitive)": NativeClassDetails(
+                        superclass: sensitive, protocols: [sensitive], initializers: [sensitive],
+                        selectorEncodings: ["selector \(sensitive)": sensitive]
+                    )
+                ]
             ),
             shortcutsAvailable: true,
             namedConflicts: [sensitive],
@@ -356,6 +441,43 @@ final class ProbeTests: XCTestCase {
         )
     }
 
+    func testClassDetailsSelectInitializerNamesAndRelevantEncodings() {
+        let details = PrivatePresenceCheck.metadata(
+            superclass: "NSObject", protocols: ["ZProtocol", "AProtocol"],
+            instanceMethods: ["init": "@16@0:8", "currentChargeLimit:": "i24@0:8^@16", "otherClient": "v16@0:8"],
+            classMethods: [
+                "sharedInstance": "@16@0:8", "defaultInstance": "@16@0:8", "newInstance": "@16@0:8",
+                "makeClient": "@16@0:8", "getManager:": "@24@0:8@16", "initUnexpected": "v16@0:8"
+            ],
+            inheritedCandidates: ["isMCLSupported": "B16@0:8"]
+        )
+        XCTAssertEqual(details.superclass, "NSObject")
+        XCTAssertEqual(details.protocols, ["AProtocol", "ZProtocol"])
+        XCTAssertEqual(details.initializers, ["defaultInstance", "getManager:", "init", "makeClient", "newInstance", "sharedInstance"])
+        XCTAssertEqual(details.selectorEncodings["init"], "@16@0:8")
+        XCTAssertEqual(details.selectorEncodings["currentChargeLimit:"], "i24@0:8^@16")
+        XCTAssertEqual(details.selectorEncodings["isMCLSupported"], "B16@0:8")
+        XCTAssertEqual(details.selectorEncodings["getManager:"], "@24@0:8@16")
+        XCTAssertEqual(details.selectorEncodings.count, 8)
+    }
+
+    func testClassDetailsCapRetainsInitializersAndPrefersInstanceEncodingForDuplicateNames() {
+        let instance: [String: String] = Dictionary(uniqueKeysWithValues:
+            (100..<180).map { ("limit\($0)", "v16@0:8") } + [("init", "@16@0:8"), ("newLimit", "@16@0:8")]
+        )
+        let methods: [String: String] = Dictionary(uniqueKeysWithValues:
+            (200..<280).map { ("limit\($0)", "B16@0:8") } + [("newLimit", "@24@0:8"), ("sharedManager", "@16@0:8")]
+        )
+        let details = PrivatePresenceCheck.metadata(
+            superclass: nil, protocols: [], instanceMethods: instance, classMethods: methods, inheritedCandidates: [:]
+        )
+        XCTAssertEqual(details.selectorEncodings.count, 120)
+        XCTAssertEqual(details.selectorEncodings["newLimit"], "@16@0:8")
+        XCTAssertEqual(details.selectorEncodings["sharedManager"], "@16@0:8")
+        XCTAssertEqual(details.selectorEncodings["limit100"], "v16@0:8")
+        XCTAssertNil(details.selectorEncodings["limit279"])
+    }
+
     func testSelectorCandidatesSortBeforeApplyingTheCap() {
         let selectors: [String] = (100..<190).reversed().map { "limit\($0)" }
         let expected: [String] = (100..<180).map { "limit\($0)" }
@@ -423,7 +545,9 @@ final class ProbeTests: XCTestCase {
             #"\b(?:setMCLLimit|isMCLSupported|currentMCLLimit)\s*\("#,
             #"\bPowerUI\w*\s*(?:\(|\.\s*\w+\s*\()"#,
             #"\bperform\s*\("#,
-            #"\b(?:performSelector\w*|objc_msgSend\w*|NSInvocation)\b"#
+            #"\b(?:performSelector\w*|objc_msgSend\w*|NSInvocation|unsafeBitCast|method_getImplementation|class_getMethodImplementation)\b"#,
+            #"(?<!\bself)\.\s*(?:init|alloc|allocWithZone|instancesRespond)\s*\("#,
+            #"\bIORegistryEntrySetCFPropert\w*\b"#
         ]
         var scanned = 0
 
@@ -435,12 +559,6 @@ final class ProbeTests: XCTestCase {
                 XCTAssertNil(
                     source.range(of: pattern, options: [.regularExpression, .caseInsensitive]),
                     "Disallowed source pattern \(pattern) in \(file.lastPathComponent)"
-                )
-            }
-            if source.contains("NSClassFromString") {
-                XCTAssertNil(
-                    source.range(of: #"\.\s*(?:init|instancesRespond)\s*\("#, options: .regularExpression),
-                    "Calling initializers or querying a dynamically loaded class in \(file.lastPathComponent)"
                 )
             }
         }

@@ -95,12 +95,12 @@ enum ProbeEnvironment {
     }
 }
 
-enum ReadOnlyProcess {
+package enum ReadOnlyProcess {
     private final class Capture {
         var data = Data()
     }
 
-    static func run(_ executable: String, _ arguments: [String]) -> CommandOutput {
+    package static func run(_ executable: String, _ arguments: [String]) -> CommandOutput {
         let process = Process()
         let stdout = Pipe()
         let stderr = Pipe()

@@ -4,12 +4,16 @@ import Foundation
 enum ReportRendering {
     static func render(_ report: ProbeReport, json: Bool, redactor: Redactor) throws -> Data {
         if json {
-            var data = try redactedJSON(report, redactor: redactor, redactKeys: false)
-            data.append(0x0a)
-            return data
+            return try jsonLine(report, redactor: redactor)
         }
         let rendered = try human(report, redactor: redactor)
-        return Data(redactor.text(rendered).utf8)
+        return Data(rendered.utf8)
+    }
+
+    static func jsonLine<T: Encodable>(_ value: T, redactor: Redactor) throws -> Data {
+        var data = try redactedJSON(value, redactor: redactor, redactKeys: false)
+        data.append(0x0a)
+        return data
     }
 
     private static func human(_ report: ProbeReport, redactor: Redactor) throws -> String {
@@ -70,14 +74,31 @@ enum ReportRendering {
         let classes: [String] = native.candidateClasses.sorted { $0.key < $1.key }.map { entry in
             "\(entry.key): \(yesNo(entry.value))"
         }
+        lines.append("  Candidate classes: \(classes.isEmpty ? "unavailable" : classes.joined(separator: ", "))")
+        if let details = native.classDetails, !details.isEmpty {
+            lines += ["", "Native class metadata"]
+            for className in details.keys.sorted() {
+                guard let detail = details[className] else { continue }
+                lines += [
+                    "  \(className)",
+                    "    Superclass: \(display(detail.superclass))",
+                    "    Protocols: \(names(detail.protocols))",
+                    "    Initializers: \(names(detail.initializers))"
+                ]
+                let encodings: [String] = detail.selectorEncodings.sorted { $0.key < $1.key }.map { entry in
+                    "\(entry.key) = \(entry.value)"
+                }
+                lines.append("    Selector encodings: \(names(encodings))")
+            }
+        }
         lines += [
-            "  Candidate classes: \(classes.isEmpty ? "unavailable" : classes.joined(separator: ", "))",
             "",
             "Shortcuts executable: \(report.shortcutsAvailable ? "present" : "absent")",
             "Named conflicts: \(names(report.namedConflicts))",
             ""
-        ] + report.verdicts
-        return lines.joined(separator: "\n") + "\n"
+        ]
+        return redactor.text(lines.joined(separator: "\n") + "\n") +
+            report.verdicts.map { redactor.verdict($0) + "\n" }.joined()
     }
 
     private static func redactedJSON<T: Encodable>(_ value: T, redactor: Redactor, redactKeys: Bool) throws -> Data {

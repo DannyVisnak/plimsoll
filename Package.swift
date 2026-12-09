@@ -17,10 +17,11 @@ let package = Package(
         .target(name: "ChargeHardware", dependencies: ["ChargeCore"]),
         .executableTarget(
             name: executableName,
-            dependencies: ["ChargeHardware"]
+            dependencies: ["ChargeCore", "ChargeHardware"]
         ),
         .testTarget(name: "ChargeCoreTests", dependencies: ["ChargeCore"]),
-        .testTarget(name: "ChargeHardwareTests", dependencies: ["ChargeCore", "ChargeHardware"])
+        .testTarget(name: "ChargeHardwareTests", dependencies: ["ChargeCore", "ChargeHardware"]),
+        .testTarget(name: "PlimsollTests", dependencies: [executableName])
     ],
     swiftLanguageVersions: [.v5]
 )

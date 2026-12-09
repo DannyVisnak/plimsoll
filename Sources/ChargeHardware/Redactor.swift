@@ -48,6 +48,15 @@ struct Redactor {
         return result
     }
 
+    func verdict(_ line: String) -> String {
+        // These labels are report copy. Only their value text can contain an identifier.
+        let labels: [String] = ["Legacy charge keys: candidates ", "Legacy charge keys: ", "Native limit interface: "]
+        if let label = labels.first(where: { line.hasPrefix($0) }) {
+            return label + text(String(line.dropFirst(label.count)))
+        }
+        return text(line)
+    }
+
     func hexBytes(_ bytes: [UInt8]) -> String? {
         let readable = String(decoding: bytes, as: UTF8.self)
         guard text(readable) == readable else { return nil }
@@ -89,16 +98,22 @@ struct Redactor {
                     if !Self.isIdentifierKey(key) {
                         result[text(key)] = redactJSONValue(child, redactKeys: true)
                     }
-                } else if key == "source" || key == "status" || key == "timestamp" {
+                } else if ["source", "status", "timestamp", "state", "unknownReason", "powerSource"].contains(key) {
                     // Fixed enum values and the encoded date are part of the report schema.
                     result[key] = child
-                } else if key == "candidateClasses", case .object(let classes) = child {
-                    var redactedClasses: [String: PropertyValue] = [:]
-                    for className in classes.keys.sorted() {
-                        guard let exists = classes[className] else { continue }
-                        redactedClasses[text(className)] = redactJSONValue(exists, redactKeys: false)
+                } else if key == "verdicts", case .array(let lines) = child {
+                    result[key] = .array(lines.map { (line: PropertyValue) -> PropertyValue in
+                        if case .string(let value) = line { return .string(verdict(value)) }
+                        return redactJSONValue(line, redactKeys: false)
+                    })
+                } else if ["candidateClasses", "classDetails", "selectorEncodings"].contains(key),
+                          case .object(let entries) = child {
+                    var redactedEntries: [String: PropertyValue] = [:]
+                    for name in entries.keys.sorted() {
+                        guard let value = entries[name] else { continue }
+                        redactedEntries[text(name)] = redactJSONValue(value, redactKeys: false)
                     }
-                    result[key] = .object(redactedClasses)
+                    result[key] = .object(redactedEntries)
                 } else {
                     let redactChildKeys: Bool = key == "rawBatteryProperties"
                     result[key] = redactJSONValue(child, redactKeys: redactChildKeys)

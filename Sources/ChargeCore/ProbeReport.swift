@@ -78,11 +78,12 @@ public struct NativeLimitPresence: Codable, Equatable {
     public let instanceSelectorCandidates: [String]
     public let classSelectorCandidates: [String]
     public let candidateClasses: [String: Bool]
+    public let classDetails: [String: NativeClassDetails]?
 
     public init(
         frameworkLoaded: Bool, classExists: Bool, respondingSelectors: [String],
         instanceSelectorCandidates: [String] = [], classSelectorCandidates: [String] = [],
-        candidateClasses: [String: Bool] = [:]
+        candidateClasses: [String: Bool] = [:], classDetails: [String: NativeClassDetails]? = nil
     ) {
         self.frameworkLoaded = frameworkLoaded
         self.classExists = classExists
@@ -90,11 +91,12 @@ public struct NativeLimitPresence: Codable, Equatable {
         self.instanceSelectorCandidates = instanceSelectorCandidates
         self.classSelectorCandidates = classSelectorCandidates
         self.candidateClasses = candidateClasses
+        self.classDetails = classDetails
     }
 
     private enum CodingKeys: String, CodingKey {
         case frameworkLoaded, classExists, respondingSelectors
-        case instanceSelectorCandidates, classSelectorCandidates, candidateClasses
+        case instanceSelectorCandidates, classSelectorCandidates, candidateClasses, classDetails
     }
 
     public init(from decoder: Decoder) throws {
@@ -105,7 +107,39 @@ public struct NativeLimitPresence: Codable, Equatable {
             respondingSelectors: try values.decode([String].self, forKey: .respondingSelectors),
             instanceSelectorCandidates: try values.decodeIfPresent([String].self, forKey: .instanceSelectorCandidates) ?? [],
             classSelectorCandidates: try values.decodeIfPresent([String].self, forKey: .classSelectorCandidates) ?? [],
-            candidateClasses: try values.decodeIfPresent([String: Bool].self, forKey: .candidateClasses) ?? [:]
+            candidateClasses: try values.decodeIfPresent([String: Bool].self, forKey: .candidateClasses) ?? [:],
+            classDetails: try values.decodeIfPresent([String: NativeClassDetails].self, forKey: .classDetails)
+        )
+    }
+}
+
+public struct NativeClassDetails: Codable, Equatable {
+    public let superclass: String?
+    public let protocols: [String]
+    public let initializers: [String]
+    public let selectorEncodings: [String: String]
+
+    public init(
+        superclass: String? = nil, protocols: [String] = [],
+        initializers: [String] = [], selectorEncodings: [String: String] = [:]
+    ) {
+        self.superclass = superclass
+        self.protocols = protocols
+        self.initializers = initializers
+        self.selectorEncodings = selectorEncodings
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case superclass, protocols, initializers, selectorEncodings
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            superclass: try values.decodeIfPresent(String.self, forKey: .superclass),
+            protocols: try values.decodeIfPresent([String].self, forKey: .protocols) ?? [],
+            initializers: try values.decodeIfPresent([String].self, forKey: .initializers) ?? [],
+            selectorEncodings: try values.decodeIfPresent([String: String].self, forKey: .selectorEncodings) ?? [:]
         )
     }
 }
