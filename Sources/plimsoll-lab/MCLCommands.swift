@@ -44,29 +44,90 @@ private struct MCLReport: Codable {
 
     var text: String { ([summary] + pmsetEntries.map(\.line)).joined(separator: "\n") }
 
+    static func pmsetEvidence() -> (state: MCLPMSet, entries: [Entry]) {
+        let process = ReadOnlyProcess.run("/usr/bin/pmset", ["-g", "battlimit"])
+        let reading: BatteryLimitReading = process.exitCode == 0 ? BatteryLimitReading.parse(process.stdout) : .unreadable
+        switch reading {
+        case .noLimit:
+            return (.noLimit, [])
+        case .entries(let parsed):
+            return (.entries(parsed.filter { $0.terminated != true }.map(\.soc)), parsed.map(Entry.init))
+        case .unreadable:
+            return (.unreadable, [])
+        }
+    }
+
     static func read(client: PowerUIClient, getters: PowerUIGetters) throws -> MCLReport {
         let supported = try client.isSupported(getters.supported)
         let enabled = try client.isEnabled(getters.enabled)
         let limit = try client.limit(getters.limit)
-        let pmset = ReadOnlyProcess.run("/usr/bin/pmset", ["-g", "battlimit"])
-        let reading: BatteryLimitReading = pmset.exitCode == 0 ? BatteryLimitReading.parse(pmset.stdout) : .unreadable
-
-        let state: MCLPMSet
-        let entries: [Entry]
-        switch reading {
-        case .noLimit:
-            state = .noLimit
-            entries = []
-        case .entries(let parsed):
-            state = .entries(parsed.filter { $0.terminated != true }.map(\.soc))
-            entries = parsed.map(Entry.init)
-        case .unreadable:
-            state = .unreadable
-            entries = []
-        }
+        let evidence = pmsetEvidence()
         return MCLReport(
-            state: MCLState(supported: supported, enabled: enabled, limit: limit, pmset: state), pmsetEntries: entries
+            state: MCLState(supported: supported, enabled: enabled, limit: limit, pmset: evidence.state),
+            pmsetEntries: evidence.entries
         )
+    }
+}
+
+private struct MCLReadDiagnostic: Codable {
+    let supported: Bool
+    let enabledRawUInt64: UInt64
+    let limit: Int?
+    let pmset: MCLPMSet
+    let pmsetEntries: [MCLReport.Entry]
+
+    var summary: String {
+        let status: String
+        switch pmset {
+        case .noLimit: status = "no limit"
+        case .entries: status = "entries"
+        case .unreadable: status = "unreadable"
+        }
+        return "supported=\(supported) enabled=unavailable enabledRawUInt64=\(enabledRawUInt64) "
+            + "limit=\(display(limit)) pmset=\(status) pmsetEffectiveLimit=\(display(pmset.effectiveLimit))"
+    }
+
+    var text: String { ([summary] + pmsetEntries.map(\.line)).joined(separator: "\n") }
+
+    static func read(client: PowerUIClient, getters: PowerUIGetters) throws -> MCLReadDiagnostic {
+        let supported = try client.isSupported(getters.supported)
+        let enabledRawUInt64 = try client.enabledRawUInt64(getters.enabled)
+        let limit = try client.limit(getters.limit)
+        let evidence = MCLReport.pmsetEvidence()
+        return MCLReadDiagnostic(
+            supported: supported, enabledRawUInt64: enabledRawUInt64,
+            limit: limit, pmset: evidence.state, pmsetEntries: evidence.entries
+        )
+    }
+}
+
+private enum MCLReadResult: Codable {
+    case report(MCLReport)
+    case diagnostic(MCLReadDiagnostic)
+
+    private enum CodingKeys: String, CodingKey { case enabledRawUInt64 }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        if fields.contains(.enabledRawUInt64) {
+            self = .diagnostic(try MCLReadDiagnostic(from: decoder))
+        } else {
+            self = .report(try MCLReport(from: decoder))
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        switch self {
+        case .report(let report): try report.encode(to: encoder)
+        case .diagnostic(let report): try report.encode(to: encoder)
+        }
+    }
+
+    var text: String {
+        switch self {
+        case .report(let report): report.text
+        case .diagnostic(let report): report.text
+        }
     }
 }
 
@@ -148,7 +209,7 @@ enum MCLCommands {
     }
 
     static func read(json: Bool) throws -> Int32 {
-        let report: MCLReport = try child(.read)
+        let report: MCLReadResult = try child(.read)
         try show(report, json: json) { report.text }
         return 0
     }
@@ -217,14 +278,25 @@ enum MCLCommands {
 
             let powerUI = PowerUI()
             // Check every required signature before creating the instance.
-            let getters = try powerUI.getters()
             switch worker {
-            case .read, .prepareSet:
-                if worker == .prepareSet { _ = try powerUI.require(.setLimit) }
+            case .read:
+                let getters = try powerUI.readOnlyDiagnosticGetters()
+                let client = try powerUI.makeClient()
+                if getters.enabled.signature == "Q@:^@" {
+                    let report = try MCLReadDiagnostic.read(client: client, getters: getters)
+                    try show(MCLReadResult.diagnostic(report), json: true) { report.text }
+                } else {
+                    let report = try MCLReport.read(client: client, getters: getters)
+                    try show(MCLReadResult.report(report), json: true) { report.text }
+                }
+            case .prepareSet:
+                let getters = try powerUI.getters()
+                _ = try powerUI.require(.setLimit)
                 let client = try powerUI.makeClient()
                 let report = try MCLReport.read(client: client, getters: getters)
                 try show(report, json: true) { report.text }
             case .applySet, .restore:
+                let getters = try powerUI.getters()
                 guard let directory = stateDirectory else {
                     throw LabFailure("The PowerUI worker requires the parent transaction lock.")
                 }

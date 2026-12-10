@@ -69,6 +69,23 @@ struct PowerUI {
         )
     }
 
+    func readOnlyDiagnosticGetters() throws -> PowerUIGetters {
+        let enabled: CheckedPowerUIMethod
+        do {
+            enabled = try require(.isEnabled)
+        } catch {
+            guard let entries = instanceMethods[MCLSelector.isEnabled.rawValue], entries.count == 1,
+                  let entry = entries.first, !entry.isClassMethod, let encoding = entry.encoding,
+                  MCLEncoding.allowsReadOnlyEnabledDiagnostic(encoding) else { throw error }
+            enabled = CheckedPowerUIMethod(
+                kind: .isEnabled, selector: method_getName(entry.method),
+                implementation: method_getImplementation(entry.method),
+                signature: MCLEncoding.stripOffsets(encoding)
+            )
+        }
+        return PowerUIGetters(supported: try require(.isSupported), enabled: enabled, limit: try require(.getLimit))
+    }
+
     func require(_ selector: MCLSelector) throws -> CheckedPowerUIMethod {
         try Self.checked(selector, methods: instanceMethods)
     }
@@ -202,6 +219,15 @@ struct PowerUIClient {
 
     func isEnabled(_ method: CheckedPowerUIMethod) throws -> Bool {
         try invokeWithError(method, permitsVoid: false)
+    }
+
+    func enabledRawUInt64(_ method: CheckedPowerUIMethod) throws -> UInt64 {
+        guard method.kind == .isEnabled, method.signature == "Q@:^@" else { throw rejected(method) }
+        typealias Call = @convention(c) (AnyObject, Selector, ErrorOut) -> UInt64
+        var error: NSError?
+        let value = unsafeBitCast(method.implementation, to: Call.self)(object, method.selector, &error)
+        try check(error, method: method)
+        return value
     }
 
     func disable(_ method: CheckedPowerUIMethod) throws {

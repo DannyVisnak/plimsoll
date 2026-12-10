@@ -27,6 +27,10 @@ public enum MCLEncoding {
         .alloc: ["@@:"]
     ]
 
+    public static func allowsReadOnlyEnabledDiagnostic(_ encoding: String) -> Bool {
+        stripOffsets(encoding) == "Q@:^@"
+    }
+
     public static func allows(_ encoding: String, for selector: MCLSelector) -> Bool {
         allowed[selector]?.contains(stripOffsets(encoding)) == true
     }

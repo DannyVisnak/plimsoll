@@ -37,6 +37,14 @@ final class LabTests: XCTestCase {
         XCTAssertFalse(MCLEncoding.allows("B@:^@", for: .currentLimit))
     }
 
+    func testReadOnlyEnabledDiagnosticAllowsOnlyObservedUInt64Signature() {
+        XCTAssertTrue(MCLEncoding.allowsReadOnlyEnabledDiagnostic("Q24@0:8^@16"))
+        XCTAssertFalse(MCLEncoding.allows("Q24@0:8^@16", for: .isEnabled))
+        XCTAssertFalse(MCLEncoding.allowsReadOnlyEnabledDiagnostic("Q24@0:8^@16 "))
+        XCTAssertFalse(MCLEncoding.allowsReadOnlyEnabledDiagnostic("Q24@0:8^@16i"))
+        XCTAssertFalse(MCLEncoding.allowsReadOnlyEnabledDiagnostic("B24@0:8^@16"))
+    }
+
     func testArgumentsAndPercentBounds() throws {
         XCTAssertEqual(try LabCommand.parse(["--help"]), .help)
         XCTAssertEqual(try LabCommand.parse(["smc-read", "--json"]), .smcRead(json: true))
