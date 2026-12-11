@@ -42,7 +42,7 @@ final class AutomationControls: ObservableObject {
     private var schedule: DepartureSchedule?
     private var lastStatus: AppStatus?
     private var writesApproved = false
-    private var historyEnabled = true
+    private var historyEnabled: Bool { defaults.object(forKey: "keepChargingHistory") as? Bool ?? true }
     private var configurationRevision: UInt64 = 0
 
     init(store: LocalChargingStore, defaults: UserDefaults, adapter: (any VerifiedAutomationAdapter)? = nil) {
@@ -105,10 +105,9 @@ final class AutomationControls: ObservableObject {
         schedule.flatMap { TimeZone(identifier: $0.timeZoneIdentifier) } ?? .autoupdatingCurrent
     }
 
-    func observe(_ status: AppStatus?, writesApproved: Bool, keepHistory: Bool) async {
+    func observe(_ status: AppStatus?, writesApproved: Bool) async {
         lastStatus = status
         self.writesApproved = writesApproved
-        historyEnabled = keepHistory
         pluggedIn = status?.externalPower == true
         if !stateKnown {
             do {

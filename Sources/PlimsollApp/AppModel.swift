@@ -126,7 +126,7 @@ final class AppModel: ObservableObject {
         if let activePreset, next?.native?.currentLimit != presetLimit(activePreset) { self.activePreset = nil }
         if !loadedPresets { await loadPresets() }
         let historyReady = await recordHistory(next, reload: false)
-        if operation == nil { await automation.observe(next, writesApproved: writesApproved, keepHistory: keepChargingHistory) }
+        if operation == nil { await automation.observe(next, writesApproved: writesApproved) }
         if historyReady { await reloadHistory() }
     }
 

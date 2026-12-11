@@ -45,7 +45,7 @@ final class AutomationControlsTests: XCTestCase {
          "native":{"state":"ready","settableLimits":[80,90],"currentLimit":80,"hasRecoveryRecord":false,"canRestore":false}}
         """.utf8)
 
-        await controls.observe(try AppStatus(data: data, sampledAt: Date()), writesApproved: true, keepHistory: false)
+        await controls.observe(try AppStatus(data: data, sampledAt: Date()), writesApproved: true)
         XCTAssertEqual(controls.topUpAvailability, .unavailable)
         XCTAssertEqual(controls.holdAvailability, .available)
         XCTAssertEqual(controls.heatAvailability, .unknown)
@@ -53,41 +53,82 @@ final class AutomationControlsTests: XCTestCase {
         XCTAssertFalse(controls.canEditHeat)
 
         adapter.temperature = 35
-        await controls.observe(try AppStatus(data: data, sampledAt: Date()), writesApproved: true, keepHistory: false)
+        await controls.observe(try AppStatus(data: data, sampledAt: Date()), writesApproved: true)
         XCTAssertEqual(controls.heatAvailability, .available)
         XCTAssertTrue(controls.canEditHeat)
 
         adapter.failsInspection = true
-        await controls.observe(try AppStatus(data: data, sampledAt: Date()), writesApproved: true, keepHistory: false)
+        await controls.observe(try AppStatus(data: data, sampledAt: Date()), writesApproved: true)
         XCTAssertEqual(controls.holdAvailability, .unknown)
         XCTAssertTrue(controls.checkRequired)
         adapter.failsInspection = false
-        await controls.observe(try AppStatus(data: data, sampledAt: Date()), writesApproved: true, keepHistory: false)
+        await controls.observe(try AppStatus(data: data, sampledAt: Date()), writesApproved: true)
         XCTAssertFalse(controls.checkRequired)
         XCTAssertTrue(controls.canEditHold)
 
         await controls.observe(try AppStatus(data: data, sampledAt: Date().addingTimeInterval(-60)),
-                               writesApproved: true, keepHistory: false)
+                               writesApproved: true)
         XCTAssertEqual(controls.holdAvailability, .unknown)
         XCTAssertFalse(controls.canEditHold)
+    }
+
+    @MainActor
+    func testHistoryOptOutBetweenPollAndTopUpKeepsRecoveryWithoutLoggingEvents() async throws {
+        let id = UUID().uuidString
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(id, isDirectory: true)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: id))
+        defer {
+            try? FileManager.default.removeItem(at: folder)
+            defaults.removePersistentDomain(forName: id)
+        }
+        let adapter = CapabilityAdapter()
+        adapter.supportsTopUp = true
+        let store = LocalChargingStore(directory: folder)
+        let controls = AutomationControls(store: store, defaults: defaults, adapter: adapter)
+        let data = Data("""
+        {"percent":80,"powerSource":"external","isCharging":false,"state":"holdingAtLimit","stateLine":"fixture",
+         "native":{"state":"ready","settableLimits":[80,90],"currentLimit":80,"hasRecoveryRecord":false,"canRestore":false}}
+        """.utf8)
+
+        await controls.observe(try AppStatus(data: data, sampledAt: Date()), writesApproved: true)
+        XCTAssertTrue(controls.canTopUp)
+        defaults.set(false, forKey: "keepChargingHistory")
+        await controls.startTopUp()
+
+        let command = try XCTUnwrap(adapter.appliedCommand)
+        let recovery = try await store.automationState()
+        XCTAssertEqual(recovery?.topUp?.owner, command.id)
+        let entries = try await store.automationEvents(at: Date())
+        XCTAssertTrue(entries.isEmpty)
     }
 
     @MainActor
     private final class CapabilityAdapter: VerifiedAutomationAdapter {
         var temperature: Double?
         var failsInspection = false
+        var supportsTopUp = false
+        private(set) var appliedCommand: ChargeAutomation.Command?
 
         func inspect(_ status: AppStatus) async throws -> (ChargeAutomation.Capabilities, ChargeAutomation.Observation) {
             if failsInspection { throw CocoaError(.fileReadUnknown) }
-            return (.init(chargeInhibit: true), .init(battery: BatterySnapshot(
+            return (.init(temporaryTopUp: supportsTopUp, chargeInhibit: true, topUpBaselines: supportsTopUp ? [80] : []),
+                    .init(battery: BatterySnapshot(
                 percent: 80, isCharging: false, externalPowerConnected: true,
                 temperatureCelsius: temperature, timestamp: status.sampledAt
-            ), inhibit: .released))
+            ), topUp: supportsTopUp ? .inactive(configuredLimit: 80) : .unknown, inhibit: .released))
         }
 
         func execute(_ command: ChargeAutomation.Command) async -> ChargeAutomation.Outcome {
-            XCTFail("Capability checks must never issue a charging command")
-            return .declined
+            guard supportsTopUp, case .startTopUp(let baseline, _) = command.action else {
+                XCTFail("Capability checks must never issue a charging command")
+                return .declined
+            }
+            appliedCommand = command
+            return .observed(.init(
+                battery: BatterySnapshot(percent: 80, isCharging: true, externalPowerConnected: true, timestamp: Date()),
+                topUp: .active(configuredLimit: baseline, owner: command.id),
+                inhibit: .released
+            ))
         }
     }
 }
