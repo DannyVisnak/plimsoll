@@ -14,7 +14,7 @@ struct TopUpControl: View {
             } else {
                 Button("Charge to Full Once") { Task { await controls.startTopUp() } }
                     .disabled(manualOperationInProgress || !controls.canTopUp)
-                    .help(controls.canTopUp ? "" : "Not available on this Mac.")
+                    .help(topUpHelp)
             }
             if controls.checkRequired {
                 Text("Plimsoll couldn't check this. Try again.")
@@ -22,11 +22,20 @@ struct TopUpControl: View {
             }
         }
     }
+
+    private var topUpHelp: String {
+        switch controls.topUpAvailability {
+        case .available: return ""
+        case .unavailable: return "Not available on this Mac."
+        case .unknown: return "Plimsoll couldn't check this. Try again."
+        }
+    }
 }
 
 @MainActor
 struct ChargingRuleRows: View {
     @ObservedObject var controls: AutomationControls
+    let checkAgain: () -> Void
 
     var body: some View {
         Section {
@@ -34,7 +43,7 @@ struct ChargingRuleRows: View {
                 get: { controls.holdEnabled },
                 set: { controls.setHold($0) }
             ))
-            .disabled(!controls.canInhibit)
+            .disabled(!controls.canEditHold)
             if controls.canInhibit {
                 Stepper(value: Binding(get: { controls.holdLower }, set: controls.setHoldLower),
                         in: 20...max(20, (controls.configuredLimit ?? 80) - 1)) {
@@ -42,9 +51,13 @@ struct ChargingRuleRows: View {
                 }
                 Text("Pauses charging at the upper value and resumes it at the lower value.")
                     .foregroundStyle(.secondary)
-            } else {
+            } else if controls.holdAvailability == .unavailable {
                 Text("Hold range needs pause and resume control, which this Mac doesn't provide. Use a single limit instead.")
                     .foregroundStyle(.secondary)
+            } else if controls.holdAvailability == .unknown {
+                Text("Plimsoll couldn't check for pause and resume control. Try again, or use a single limit.")
+                    .foregroundStyle(.secondary)
+                Button("Check Again", action: checkAgain)
             }
         }
         Section {
@@ -52,16 +65,20 @@ struct ChargingRuleRows: View {
                 get: { controls.heatEnabled },
                 set: { controls.setHeat($0) }
             ))
-            .disabled(!controls.canInhibit)
-            if controls.canInhibit {
+            .disabled(!controls.canEditHeat)
+            if controls.canHeat {
                 Stepper(value: Binding(get: { controls.heatThreshold }, set: controls.setHeatThreshold), in: 30...50) {
                     Text("Threshold: \(controls.heatThreshold) °C")
                 }
                 Text("Pauses charging while the battery reports a high temperature and resumes it once the battery cools.")
                     .foregroundStyle(.secondary)
-            } else {
+            } else if controls.heatAvailability == .unavailable {
                 Text("Not available on this Mac.")
                     .foregroundStyle(.secondary)
+            } else if controls.heatAvailability == .unknown {
+                Text("Plimsoll couldn't check for temperature and pause control. Try again, or use a single limit.")
+                    .foregroundStyle(.secondary)
+                if controls.holdAvailability != .unknown { Button("Check Again", action: checkAgain) }
             }
         }
     }
@@ -97,8 +114,11 @@ struct DepartureRuleRows: View {
                 .disabled(!controls.canTopUp)
                 Text("Plimsoll starts charging to 100% ahead of your time. This only works while Plimsoll is running, your Mac is awake and plugged in, and this Mac supports charging to full. It's a best effort, not a guarantee.")
                     .foregroundStyle(.secondary)
-            } else {
+            } else if controls.topUpAvailability == .unavailable {
                 Text("Full by departure needs charge-to-full support, which this Mac doesn't provide.")
+                    .foregroundStyle(.secondary)
+            } else if controls.topUpAvailability == .unknown {
+                Text("Plimsoll couldn't check this. Try again.")
                     .foregroundStyle(.secondary)
             }
         }

@@ -109,7 +109,7 @@ struct LimitSegments: NSViewRepresentable {
     let values: [Int]
     let current: Int?
     var enabled: Set<Int>? = nil
-    var availability: [Int: AppStatus.ChargeLimitAvailability] = [:]
+    var availability: [Int: AppStatus.ControlAvailability] = [:]
     let onCommit: (Int) -> Void
 
     @MainActor

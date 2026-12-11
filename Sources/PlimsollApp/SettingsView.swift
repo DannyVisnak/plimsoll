@@ -68,7 +68,7 @@ struct SettingsView: View {
                 Text("Plimsoll asks macOS to stop charging at this level.").foregroundStyle(.secondary)
                 Button("Open Battery Settings…") { model.openBatterySettings() }
             }
-            ChargingRuleRows(controls: model.automation)
+            ChargingRuleRows(controls: model.automation) { Task { await model.refresh() } }
             Section { statusRows }
             Section { restoreRows }
         }

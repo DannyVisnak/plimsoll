@@ -15,7 +15,13 @@ protocol VerifiedAutomationAdapter {
 
 @MainActor
 final class AutomationControls: ObservableObject {
-    @Published private(set) var capabilities = ChargeAutomation.Capabilities()
+    private struct CapabilityReport {
+        let sampledAt: Date
+        let capabilities: ChargeAutomation.Capabilities
+        let hasTemperature: Bool
+    }
+
+    @Published private var reportedCapabilities: CapabilityReport?
     @Published private(set) var state: ChargeAutomation.State?
     @Published private(set) var isApplying = false
     @Published private(set) var checkRequired = false
@@ -63,15 +69,36 @@ final class AutomationControls: ObservableObject {
 
     var canChangeLimit: Bool { stateKnown && !isApplying && !checkRequired && state?.requiresRecovery != true }
 
-    var canTopUp: Bool {
-        guard canChangeLimit, writesApproved, pluggedIn,
-              let limit = lastStatus?.native?.currentLimit else { return false }
-        return capabilities.temporaryTopUp && capabilities.topUpBaselines.contains(limit)
+    private var currentReport: CapabilityReport? {
+        guard let status = lastStatus, status.isFresh(at: Date()),
+              reportedCapabilities?.sampledAt == status.sampledAt else { return nil }
+        return reportedCapabilities
     }
 
-    var canInhibit: Bool {
-        !isApplying && !checkRequired && writesApproved && pluggedIn && capabilities.chargeInhibit
+    var topUpAvailability: AppStatus.ControlAvailability {
+        guard let capabilities = currentReport?.capabilities else { return .unknown }
+        guard capabilities.temporaryTopUp else { return .unavailable }
+        guard let limit = configuredLimit else { return .unknown }
+        return (1..<100).contains(limit) && capabilities.topUpBaselines.contains(limit) ? .available : .unavailable
     }
+
+    var holdAvailability: AppStatus.ControlAvailability {
+        guard let report = currentReport else { return .unknown }
+        return report.capabilities.chargeInhibit ? .available : .unavailable
+    }
+
+    var heatAvailability: AppStatus.ControlAvailability {
+        guard let report = currentReport else { return .unknown }
+        guard report.capabilities.chargeInhibit else { return .unavailable }
+        return report.hasTemperature ? .available : .unknown
+    }
+
+    private var canConfigureRules: Bool { stateKnown && !isApplying && !checkRequired && writesApproved && pluggedIn }
+    var canTopUp: Bool { canChangeLimit && writesApproved && pluggedIn && topUpAvailability == .available }
+    var canInhibit: Bool { canConfigureRules && holdAvailability == .available }
+    var canHeat: Bool { canConfigureRules && heatAvailability == .available }
+    var canEditHold: Bool { holdEnabled || canInhibit }
+    var canEditHeat: Bool { heatEnabled || canHeat }
 
     var configuredLimit: Int? { lastStatus?.native?.currentLimit }
 
@@ -91,7 +118,7 @@ final class AutomationControls: ObservableObject {
             }
         }
         guard let status, status.isFresh(at: Date()), adapter != nil else {
-            capabilities = ChargeAutomation.Capabilities()
+            reportedCapabilities = nil
             return
         }
         await advance(.poll)
@@ -115,7 +142,7 @@ final class AutomationControls: ObservableObject {
     }
 
     func setHeat(_ value: Bool) {
-        guard !value || canInhibit else { return }
+        guard !value || canHeat else { return }
         configurationRevision &+= 1
         heatEnabled = value
         defaults.set(value, forKey: "chargeSuite.heat")
@@ -176,8 +203,15 @@ final class AutomationControls: ObservableObject {
         defer { isApplying = false }
         do {
             let inspection = try await adapter.inspect(status)
-            guard status.sampledAt == lastStatus?.sampledAt else { return }
-            capabilities = writesApproved ? inspection.0 : ChargeAutomation.Capabilities()
+            guard status.sampledAt == lastStatus?.sampledAt, status.isFresh(at: Date()) else { return }
+            let temperature = inspection.1.battery?.temperatureCelsius
+            let now = Date()
+            let hasTemperature = inspection.1.battery.map {
+                (0...120).contains(now.timeIntervalSince($0.timestamp)) && temperature?.isFinite == true
+            } ?? false
+            reportedCapabilities = CapabilityReport(sampledAt: status.sampledAt, capabilities: inspection.0,
+                                                    hasTemperature: hasTemperature)
+            let capabilities = writesApproved ? inspection.0 : ChargeAutomation.Capabilities()
             if let pending = state?.pending {
                 // A restart may leave a written operation without a receipt. Use
                 // the fresh observed state to resolve it. Never dispatch it again.
@@ -191,6 +225,7 @@ final class AutomationControls: ObservableObject {
             }
             if request == .poll, !holdEnabled, !heatEnabled, schedule == nil, state?.requiresRecovery != true {
                 state = try await store.automationState()
+                checkRequired = state?.outcomeUncertain == true
                 guard state?.requiresRecovery == true else { return }
             }
 
@@ -225,6 +260,7 @@ final class AutomationControls: ObservableObject {
             state = resolved.state
             checkRequired = resolved.state.outcomeUncertain
         } catch {
+            reportedCapabilities = nil
             checkRequired = true
         }
     }
