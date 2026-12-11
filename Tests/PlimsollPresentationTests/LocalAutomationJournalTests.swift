@@ -29,6 +29,25 @@ final class LocalAutomationJournalTests: XCTestCase {
         XCTAssertEqual(repeated.events, [.refused(.commandInFlight)])
     }
 
+    func testAutomationHistoryExportOmitsCommandOwnership() async throws {
+        let folder = temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = LocalChargingStore(directory: folder)
+        let proposed = try await store.evaluateAutomation(configuration: configuration, capabilities: topUp,
+                                                           observation: observation(at: baseline), request: .startTopUp,
+                                                           now: baseline)
+        let command = try XCTUnwrap(proposed.command)
+        let archived = folder.appendingPathComponent("local-charging.json")
+        let before = try Data(contentsOf: archived)
+        let data = try LocalChargingStore.exportHistoryJSON(from: folder, at: baseline)
+        let object = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let automation = try XCTUnwrap(object["automation"] as? [[String: Any]])
+        XCTAssertEqual(automation.compactMap { $0["kind"] as? String }, ["commandProposed"])
+        XCTAssertNil(object["state"])
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains(command.id.namespace.uuidString))
+        XCTAssertEqual(try Data(contentsOf: archived), before)
+    }
+
     func testUncertainOutcomeSurvivesHistoryDeletionAndBlocksFullClear() async throws {
         let folder = temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }

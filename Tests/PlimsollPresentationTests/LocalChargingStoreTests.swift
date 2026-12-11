@@ -75,6 +75,34 @@ final class LocalChargingStoreTests: XCTestCase {
         XCTAssertNil(events.first?.limit)
     }
 
+    func testExportFromMissingStoreDoesNotCreateDirectoryOrLock() throws {
+        let folder = temporaryFolder()
+        let data = try LocalChargingStore.exportHistoryJSON(from: folder, at: baseline)
+        let object = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(object["schemaVersion"] as? Int, 1)
+        XCTAssertEqual((object["events"] as? [Any])?.count, 0)
+        XCTAssertEqual((object["automation"] as? [Any])?.count, 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+    }
+
+    func testExportDoesNotModifyTheArchiveOrIncludePresetConfiguration() async throws {
+        let folder = temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = LocalChargingStore(directory: folder)
+        let ready = try status(at: 0)
+        _ = try await store.savePreset(.travel, limit: 95, status: ready, at: baseline)
+        try await store.record(ready, at: baseline)
+        try await store.record(status(at: 1, power: "battery"), at: baseline.addingTimeInterval(1))
+        let archive = folder.appendingPathComponent("local-charging.json")
+        let before = try Data(contentsOf: archive)
+        let data = try LocalChargingStore.exportHistoryJSON(from: folder, at: baseline.addingTimeInterval(1))
+        let object = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let events = try XCTUnwrap(object["events"] as? [[String: Any]])
+        XCTAssertEqual(events.compactMap { $0["kind"] as? String }, ["powerDisconnected"])
+        XCTAssertNil(object["presets"])
+        XCTAssertEqual(try Data(contentsOf: archive), before)
+    }
+
     func testRetentionBoundsReadbackAndClearingHistoryPreservesPresets() async throws {
         let folder = temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }

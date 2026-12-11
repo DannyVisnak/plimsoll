@@ -37,6 +37,16 @@ final class ProbeOptionsTests: XCTestCase {
         }
     }
 
+    func testHistoryRequiresExplicitJSONOrHelp() throws {
+        XCTAssertEqual(try ProbeOptions(["history", "--json"]), .history)
+        for arguments in [["history", "--help"], ["history", "-h"], ["help", "history"]] {
+            XCTAssertEqual(try ProbeOptions(arguments), .historyHelp)
+        }
+        for arguments in [["history"], ["history", "--json", "--json"], ["history", "--out", "report.json"]] {
+            XCTAssertThrowsError(try ProbeOptions(arguments))
+        }
+    }
+
     func testNativeCommandsParseAndRejectUnknownFlags() throws {
         XCTAssertEqual(try ProbeOptions(["set", "90", "--json"]), .set(percent: 90, json: true))
         XCTAssertEqual(try ProbeOptions(["set", "80"]), .set(percent: 80, json: false))

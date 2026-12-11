@@ -89,6 +89,39 @@ public actor LocalChargingStore {
         let events: [ChargingTimelineEvent]
     }
 
+    private struct HistoryExport: Encodable {
+        let schemaVersion: Int
+        let events: [ChargingTimelineEvent]
+        let automation: [AutomationExportEntry]
+    }
+
+    private struct AutomationExportEntry: Encodable {
+        let occurredAt: Date
+        let kind: String
+        var reason: String? = nil
+
+        init(_ entry: AutomationJournalEntry) {
+            occurredAt = entry.occurredAt
+            switch entry.event {
+            case .refused(let value):
+                kind = "refused"
+                reason = value.rawValue
+            case .commandProposed: kind = "commandProposed"
+            case .commandConfirmed: kind = "commandConfirmed"
+            case .commandDeclined: kind = "commandDeclined"
+            case .commandUncertain: kind = "commandUncertain"
+            case .topUpEnding(let value):
+                kind = "topUpEnding"
+                reason = value.rawValue
+            case .topUpFinished(let value):
+                kind = "topUpFinished"
+                reason = value.rawValue
+            case .departureMissed: kind = "departureMissed"
+            case .departureSatisfied: kind = "departureSatisfied"
+            }
+        }
+    }
+
     private let directory: URL
     private let retention: Retention
     private let fileManager = FileManager.default
@@ -173,6 +206,30 @@ public actor LocalChargingStore {
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = .sortedKeys
         return try encoder.encode(readback)
+    }
+
+    /// Atomic archive replacements allow readers to use a verified existing descriptor
+    /// without taking the writer's lock, creating storage, or pruning persisted state.
+    public static func exportHistoryJSON(from directory: URL = defaultDirectory, at now: Date) throws -> Data {
+        guard geteuid() != 0, now.timeIntervalSinceReferenceDate.isFinite else { throw Failure.invalidState }
+        var info = stat()
+        let archive: Archive
+        if lstat(directory.path, &info) == 0 {
+            guard isPrivateDirectory(info) else { throw Failure.storageUnavailable }
+            archive = try readArchive(at: directory.appendingPathComponent("local-charging.json"))
+        } else {
+            guard errno == ENOENT else { throw Failure.storageUnavailable }
+            archive = Archive()
+        }
+        let oldest = now.addingTimeInterval(-Retention().maximumAge)
+        let events = archive.events.filter { $0.occurredAt >= oldest && $0.occurredAt <= now }
+        let automation = (archive.automation?.events ?? [])
+            .filter { $0.occurredAt >= oldest && $0.occurredAt <= now }
+            .map(AutomationExportEntry.init)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = .sortedKeys
+        return try encoder.encode(HistoryExport(schemaVersion: 1, events: events, automation: automation))
     }
 
     /// Recovery and presentation only. A pending command from this read must never be dispatched.
@@ -379,8 +436,10 @@ public actor LocalChargingStore {
         guard fsync(descriptor) == 0 else { throw Failure.storageUnavailable }
     }
 
-    private func readArchive() throws -> Archive {
-        let descriptor = open(archiveURL.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+    private func readArchive() throws -> Archive { try Self.readArchive(at: archiveURL) }
+
+    private static func readArchive(at url: URL) throws -> Archive {
+        let descriptor = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         if descriptor < 0 {
             guard errno == ENOENT else { throw Failure.storageUnavailable }
             return Archive()
@@ -400,13 +459,18 @@ public actor LocalChargingStore {
         return archive
     }
 
+    private static func isPrivateDirectory(_ info: stat) -> Bool {
+        (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFDIR) &&
+            info.st_uid == geteuid() && (info.st_mode & 0o077) == 0
+    }
+
     private func withFileLock<Result>(_ body: () throws -> Result) throws -> Result {
         try fileManager.createDirectory(at: directory, withIntermediateDirectories: true,
                                         attributes: [.posixPermissions: 0o700])
         var directoryInfo = stat()
-        guard lstat(directory.path, &directoryInfo) == 0,
-              (directoryInfo.st_mode & mode_t(S_IFMT)) == mode_t(S_IFDIR), directoryInfo.st_uid == geteuid(),
-              (directoryInfo.st_mode & 0o077) == 0 else { throw Failure.storageUnavailable }
+        guard lstat(directory.path, &directoryInfo) == 0, Self.isPrivateDirectory(directoryInfo) else {
+            throw Failure.storageUnavailable
+        }
         let file = directory.appendingPathComponent("local-charging.lock")
         let descriptor = open(file.path, O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, mode_t(0o600))
         guard descriptor >= 0 else { throw Failure.storageUnavailable }

@@ -1,6 +1,7 @@
 import ChargeHardware
 import Darwin
 import Foundation
+import PlimsollPresentation
 
 let version = "0.1.0"
 let help = """
@@ -11,6 +12,7 @@ COMMANDS:
   set <percent>       Set the charge limit and confirm it with macOS
   watch               Watch battery and charge limit changes (read-only)
   doctor              Check what this Mac supports (read-only)
+  history             Export recent charging and automation history from this Mac as JSON.
   restore             Put back the setting you had before Plimsoll
   uninstall           Put back the setting you had before Plimsoll
 
@@ -54,6 +56,12 @@ USAGE: \(executableName) watch [--interval <seconds>] [--log <path>] [--notify] 
   --log <path>           Append the same lines to a file.
   --notify               Show notifications when an above-limit period starts or ends.
   --once                 Show the current state and exit.
+"""
+
+let historyHelp = """
+USAGE: \(executableName) history --json
+
+Prints recent charging and automation events that Plimsoll has already stored on this Mac as JSON, covering a limited recent window. It is read-only: it doesn't read hardware, change charging settings, start monitoring, or send data anywhere. The output can include event timestamps, battery percentages and preset labels, so check it before you share it.
 """
 
 let setHelp = """
@@ -129,6 +137,12 @@ do {
         print(statusHelp)
     case .watchHelp:
         print(watchHelp)
+    case .historyHelp:
+        print(historyHelp)
+    case .history:
+        var data = try LocalChargingStore.exportHistoryJSON(at: Date())
+        data.append(0x0a)
+        try FileHandle.standardOutput.write(contentsOf: data)
     case .version:
         print("\(executableName) \(version)")
     case .unavailable(let command):

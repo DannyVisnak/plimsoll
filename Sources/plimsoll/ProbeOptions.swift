@@ -9,6 +9,8 @@ enum ProbeOptions: Equatable {
 
     case doctor(json: Bool, outputPath: String?)
     case status(json: Bool)
+    case history
+    case historyHelp
     case watch(interval: Int, logPath: String?, notify: Bool, once: Bool)
     case set(percent: Int, json: Bool)
     case restore(json: Bool, revision: UUID?)
@@ -31,6 +33,10 @@ enum ProbeOptions: Equatable {
             self = .doctorHelp
         case ["status", "--help"], ["status", "-h"], ["help", "status"]:
             self = .statusHelp
+        case ["history", "--json"]:
+            self = .history
+        case ["history", "--help"], ["history", "-h"], ["help", "history"]:
+            self = .historyHelp
         case ["watch", "--help"], ["watch", "-h"], ["help", "watch"]:
             self = .watchHelp
         case ["set", "--help"], ["set", "-h"], ["help", "set"]:

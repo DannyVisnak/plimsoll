@@ -22,7 +22,7 @@ let package = Package(
         .target(name: "ChargePowerUI", dependencies: ["ChargeHardware", "ChargeLab"]),
         .executableTarget(
             name: executableName,
-            dependencies: ["ChargeCore", "ChargeHardware", "ChargeLab", "ChargePowerUI"]
+            dependencies: ["ChargeCore", "ChargeHardware", "ChargeLab", "ChargePowerUI", "PlimsollPresentation"]
         ),
         .executableTarget(
             name: "plimsoll-lab",
