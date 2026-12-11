@@ -148,6 +148,17 @@ public struct CapabilityProbe {
         return name
     }
 
+    package static func runningChargeTools() -> [String]? {
+        let processes = ReadOnlyProcess.run("/bin/ps", ["-axo", "comm="])
+        guard processes.exitCode == 0 else { return nil }
+        let found = conflictNames(processList: processes.stdout, launchFileNames: [])
+        let labRunning = processes.stdout.split(whereSeparator: \.isNewline).contains { line in
+            let path = String(line).trimmingCharacters(in: .whitespaces)
+            return (path as NSString).lastPathComponent == "plimsoll-lab"
+        }
+        return labRunning ? found + ["plimsoll-lab"] : found
+    }
+
     private static func findConflicts() -> [String] {
         let manager = FileManager.default
         let processList = ReadOnlyProcess.run("/bin/ps", ["-axo", "comm="])

@@ -1,3 +1,4 @@
+import Foundation
 import XCTest
 @testable import plimsoll
 
@@ -36,10 +37,28 @@ final class ProbeOptionsTests: XCTestCase {
         }
     }
 
-    func testRemainingUnavailableCommandsKeepTheirContract() throws {
-        for command in ["set", "full", "restore", "uninstall"] {
-            XCTAssertEqual(try ProbeOptions([command]), .unavailable(command))
+    func testNativeCommandsParseAndRejectUnknownFlags() throws {
+        XCTAssertEqual(try ProbeOptions(["set", "90", "--json"]), .set(percent: 90, json: true))
+        XCTAssertEqual(try ProbeOptions(["set", "80"]), .set(percent: 80, json: false))
+        XCTAssertEqual(try ProbeOptions(["restore", "--json"]), .restore(json: true, revision: nil))
+        XCTAssertEqual(try ProbeOptions(["uninstall", "--json"]), .uninstall(json: true, revision: nil))
+        XCTAssertEqual(try ProbeOptions(["full"]), .unavailable("full"))
+        for arguments in [["set"], ["set", "80", "--json", "--json"], ["set", "x"],
+                          ["restore", "--yes"], ["uninstall", "--bad"]] {
+            XCTAssertThrowsError(try ProbeOptions(arguments))
         }
+    }
+
+    func testConditionalRestoreRequiresValidUniqueRevision() throws {
+        let revision = UUID()
+        let text = revision.uuidString
+        XCTAssertEqual(try ProbeOptions(["restore", "--if-revision", text, "--json"]),
+                       .restore(json: true, revision: revision))
+        XCTAssertEqual(try ProbeOptions(["uninstall", "--json", "--if-revision", text]),
+                       .uninstall(json: true, revision: revision))
+        XCTAssertThrowsError(try ProbeOptions(["restore", "--if-revision"]))
+        XCTAssertThrowsError(try ProbeOptions(["restore", "--if-revision", "invalid"]))
+        XCTAssertThrowsError(try ProbeOptions(["uninstall", "--if-revision", text, "--if-revision", text]))
     }
 
     func testNotificationUsesAnEscapedAppleScriptStringArgument() {

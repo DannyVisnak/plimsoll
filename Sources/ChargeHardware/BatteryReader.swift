@@ -11,7 +11,7 @@ public struct BatteryReader {
         Self.snapshot(from: registryProperties(), timestamp: Date())
     }
 
-    func registryProperties() -> [String: Any]? {
+    package func registryProperties() -> [String: Any]? {
         Self.registryProperties(matching: "AppleSmartBattery")
     }
 
@@ -55,15 +55,23 @@ public struct BatteryReader {
         )
     }
 
-    private static func capacityPercent(from properties: [String: Any]) -> Int? {
+    static func displayedPercent(from properties: [String: Any]) -> Int? {
+        guard integer(properties["MaxCapacity"]) == 100,
+              let current = integer(properties["CurrentCapacity"]), (0...100).contains(current) else { return nil }
+        return current
+    }
+
+    static func hardwarePercent(from properties: [String: Any]) -> Int? {
+        guard let current = integer(properties["AppleRawCurrentCapacity"]), current >= 0,
+              let maximum = integer(properties["AppleRawMaxCapacity"]), maximum > 0 else { return nil }
+        return percentage(current: current, maximum: maximum)
+    }
+
+    package static func capacityPercent(from properties: [String: Any]) -> Int? {
         // VERIFY-ON-MAC: Confirm the paired raw and relative capacity readings on Apple silicon.
-        let rawCurrent = integer(properties["AppleRawCurrentCapacity"])
-        let rawMaximum = integer(properties["AppleRawMaxCapacity"])
-        if let current = rawCurrent, current >= 0, let maximum = rawMaximum, maximum > 0 {
-            return percentage(current: current, maximum: maximum)
-        }
+        if let percent = hardwarePercent(from: properties) { return percent }
         guard let current = integer(properties["CurrentCapacity"]), current >= 0 else { return nil }
-        if current > 100, let maximum = rawMaximum, maximum > 0 {
+        if current > 100, let maximum = integer(properties["AppleRawMaxCapacity"]), maximum > 0 {
             return percentage(current: current, maximum: maximum)
         }
         if let maximum = integer(properties["MaxCapacity"]), maximum > 0 {
