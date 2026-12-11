@@ -80,6 +80,16 @@ public struct AppStatus: Sendable {
         return supported.sorted()
     }
 
+    public enum ChargeLimitAvailability: Equatable, Sendable {
+        case available, unavailable, unknown
+    }
+
+    public func chargeLimitAvailability(_ percent: Int, at now: Date) -> ChargeLimitAvailability {
+        guard isFresh(at: now), let native else { return .unknown }
+        if native.state == "unsupported" { return .unavailable }
+        return settableLimits(at: now).contains(percent) ? .available : .unknown
+    }
+
     public struct RestoreConfirmation: Equatable, Sendable {
         public let originalLimit: Int
         public let revision: UUID

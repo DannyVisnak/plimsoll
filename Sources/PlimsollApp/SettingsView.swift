@@ -57,8 +57,9 @@ struct SettingsView: View {
             Section {
                 LabeledContent("Charge limit") {
                     let available = Set(model.settableLimits)
-                    LimitSegments(values: [80, 85, 90, 95, 100], current: model.status?.native?.currentLimit,
-                                  enabled: available) { value in
+                    LimitSegments(values: AppModel.chargeLimitChoices, current: model.status?.native?.currentLimit,
+                                  enabled: model.writesApproved ? available : [],
+                                  availability: model.chargeLimitAvailability) { value in
                         Task { await model.setLimit(value) }
                     }
                     .frame(height: 22)

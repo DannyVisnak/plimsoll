@@ -8,7 +8,7 @@ struct PopoverView: View {
     let delegate: PlimsollDelegate
 
     var body: some View {
-        let values = [80, 85, 90, 95, 100]
+        let values = AppModel.chargeLimitChoices
         let available = Set(model.settableLimits)
         VStack(alignment: .leading, spacing: 10) {
             HStack {
@@ -28,17 +28,18 @@ struct PopoverView: View {
             if let detail = model.statusDetail {
                 Text(detail).foregroundStyle(.secondary).font(.subheadline).lineLimit(2).help(detail)
             }
-            if model.writesApproved {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Charge limit")
-                    LimitSegments(values: values, current: model.status?.native?.currentLimit, enabled: available) { target in
-                        Task { await model.setLimit(target) }
-                    }
-                    .frame(height: 22)
-                    .disabled(model.settableLimits.isEmpty)
-                    if case .setting = model.operation { ProgressView().controlSize(.small) }
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Charge limit")
+                LimitSegments(values: values, current: model.status?.native?.currentLimit,
+                              enabled: model.writesApproved ? available : [],
+                              availability: model.chargeLimitAvailability) { target in
+                    Task { await model.setLimit(target) }
                 }
-            } else if !model.setupCompleted || (!model.writesApproved && !model.settableLimits.isEmpty) {
+                .frame(height: 22)
+                .disabled(!model.writesApproved || available.isEmpty)
+                if case .setting = model.operation { ProgressView().controlSize(.small) }
+            }
+            if !model.writesApproved && (!model.setupCompleted || !available.isEmpty) {
                 Button("Check This Mac") { delegate.showSetup() }
             }
             HStack {
@@ -108,6 +109,7 @@ struct LimitSegments: NSViewRepresentable {
     let values: [Int]
     let current: Int?
     var enabled: Set<Int>? = nil
+    var availability: [Int: AppStatus.ChargeLimitAvailability] = [:]
     let onCommit: (Int) -> Void
 
     @MainActor
@@ -120,14 +122,19 @@ struct LimitSegments: NSViewRepresentable {
             sender.selectedSegment = control.selectedSegment
             guard control.values.indices.contains(segment) else { return }
             let target = control.values[segment]
-            guard control.enabled?.contains(target) != false else { return }
+            guard control.isEnabled(target) else { return }
             control.onCommit(target)
         }
     }
 
     private var selectedSegment: Int {
-        guard let current, current != 100 || enabled?.contains(100) == true else { return -1 }
+        let showsFull = availability[100].map { $0 == .available } ?? (enabled?.contains(100) ?? true)
+        guard let current, current != 100 || showsFull else { return -1 }
         return values.firstIndex(of: current) ?? -1
+    }
+
+    private func isEnabled(_ value: Int) -> Bool {
+        enabled?.contains(value) != false && (availability[value].map { $0 == .available } ?? true)
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -149,11 +156,23 @@ struct LimitSegments: NSViewRepresentable {
             }
         }
         context.coordinator.control = self
-        control.selectedSegment = selectedSegment
         control.isEnabled = context.environment.isEnabled
+        configureSegments(in: control)
+    }
+
+    func configureSegments(in control: NSSegmentedControl) {
+        let selection = selectedSegment
+        control.selectedSegment = selection
         for (index, value) in values.enumerated() {
-            control.setEnabled(enabled?.contains(value) ?? true, forSegment: index)
+            control.setEnabled(isEnabled(value), forSegment: index)
+            let tooltip: String?
+            switch availability[value] {
+            case .unavailable: tooltip = "This limit isn't available on this Mac."
+            case .unknown: tooltip = "Plimsoll couldn't confirm this limit on this Mac."
+            case .available, nil: tooltip = nil
+            }
+            control.setToolTip(tooltip, forSegment: index)
         }
-        control.setAccessibilityValue(current.map { "\($0) percent" })
+        control.setAccessibilityValue(values.indices.contains(selection) ? "\(values[selection]) percent" : nil)
     }
 }

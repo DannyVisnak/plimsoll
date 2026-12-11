@@ -1,5 +1,7 @@
+import AppKit
 import Foundation
 import XCTest
+@testable import PlimsollApp
 @testable import PlimsollPresentation
 
 final class PresentationTests: XCTestCase {
@@ -33,6 +35,49 @@ final class PresentationTests: XCTestCase {
         XCTAssertEqual(ready.settableLimits(at: now.addingTimeInterval(31)), [])
         XCTAssertEqual(unplugged.settableLimits(at: now), [])
         XCTAssertEqual(recovering.settableLimits(at: now), [])
+    }
+
+    func testLimitAvailabilityDistinguishesUnsupportedFromUnconfirmed() throws {
+        let ready = try status(native: "ready", values: "[80,85,90,95]")
+        let unsupported = try status(native: "unsupported")
+        let busy = try status(native: "busy")
+        let unplugged = try status(native: "unplugged", power: "battery")
+        let legacy = try status(native: nil)
+
+        XCTAssertEqual(ready.chargeLimitAvailability(85, at: now), .available)
+        XCTAssertEqual(ready.chargeLimitAvailability(100, at: now), .unknown)
+        XCTAssertEqual(unsupported.chargeLimitAvailability(80, at: now), .unavailable)
+        XCTAssertEqual(unsupported.chargeLimitAvailability(80, at: now.addingTimeInterval(31)), .unknown)
+        XCTAssertEqual(busy.chargeLimitAvailability(80, at: now), .unknown)
+        XCTAssertEqual(unplugged.chargeLimitAvailability(80, at: now), .unknown)
+        XCTAssertEqual(legacy.chargeLimitAvailability(80, at: now), .unknown)
+    }
+
+    @MainActor
+    func testNativePickerShowsReasonsWithoutSelectingAnUnconfirmedFullLimit() async {
+        let control = NSSegmentedControl(labels: ["80%", "85%", "100%"], trackingMode: .selectOne,
+                                         target: nil, action: nil)
+        let view = LimitSegments(values: [80, 85, 100], current: 100, enabled: [80],
+                                 availability: [80: .available, 85: .unavailable, 100: .unknown]) { _ in
+            XCTFail("Updating segment state must not invoke a write")
+        }
+        view.configureSegments(in: control)
+        XCTAssertTrue(control.isEnabled(forSegment: 0))
+        XCTAssertNil(control.toolTip(forSegment: 0))
+        XCTAssertFalse(control.isEnabled(forSegment: 1))
+        XCTAssertEqual(control.toolTip(forSegment: 1), "This limit isn't available on this Mac.")
+        XCTAssertFalse(control.isEnabled(forSegment: 2))
+        XCTAssertEqual(control.toolTip(forSegment: 2), "Plimsoll couldn't confirm this limit on this Mac.")
+        XCTAssertEqual(control.selectedSegment, -1)
+
+        let verified = LimitSegments(values: [80, 85, 100], current: 100, enabled: [80, 85, 100],
+                                     availability: [80: .available, 85: .available, 100: .available]) { _ in
+            XCTFail("Updating segment state must not invoke a write")
+        }
+        verified.configureSegments(in: control)
+        XCTAssertTrue(control.isEnabled(forSegment: 2))
+        XCTAssertNil(control.toolTip(forSegment: 2))
+        XCTAssertEqual(control.selectedSegment, 2)
     }
 
     func testRestoreCanConfirmTheNewOriginalValuesOnlyWhenTheBackendAuthorizesIt() throws {

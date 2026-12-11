@@ -82,6 +82,15 @@ final class AppModel: ObservableObject {
 
     var advertisedLimits: [Int] { status?.settableLimits(at: Date()) ?? [] }
 
+    static let chargeLimitChoices = [80, 85, 90, 95, 100]
+
+    var chargeLimitAvailability: [Int: AppStatus.ChargeLimitAvailability] {
+        let now = Date()
+        return Dictionary(uniqueKeysWithValues: Self.chargeLimitChoices.map { limit in
+            (limit, status?.chargeLimitAvailability(limit, at: now) ?? .unknown)
+        })
+    }
+
     var settableLimits: [Int] {
         guard operation == nil, writeNotice != .checkRequired, automation.canChangeLimit else { return [] }
         return advertisedLimits
