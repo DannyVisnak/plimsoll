@@ -73,6 +73,18 @@ class CaptureTopUpEvidenceTests(unittest.TestCase):
         self.assertEqual([command[1] for command in self.calls if command[0].endswith("plimsoll-lab")],
                          ["mcl-read", "mcl-info"])
 
+    def test_drain_policy_flag_does_not_contradict_an_observed_hold(self):
+        for row in self.limit_rows:
+            row["drain"] = True
+        evidence = self.evidence()
+        self.assertTrue(evidence["menuObservationBaselineReady"])
+        self.assertFalse(evidence["invokeAllowed"])
+
+    def test_not_charging_far_above_cap_is_not_a_hold_for_the_menu_test(self):
+        high = self.on_ac.replace("80%", "100%")
+        self.power = iter([high, high])
+        self.assertIn("baselineNotHolding", self.evidence()["prerequisiteFailures"])
+
     def test_duplicate_or_compatible_but_unobserved_abi_is_refused(self):
         self.metadata = self.info.replace("B24@0:8^@16", "B24@0:8^@16, B24@0:8^@16")
         self.assertIn("unobservedABI", self.evidence()["prerequisiteFailures"])

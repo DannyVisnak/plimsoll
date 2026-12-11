@@ -127,14 +127,14 @@ def top_up_report(snapshot, power_after, abi, console_uid, arm64, virtual_machin
     corroborated = (
         baseline in {80, 90} and state["supported"] and state["rawState"] == 1 and state["limit"] == baseline
         and state["pmsetState"] == "entries" and bool(active_entries)
-        and all(row["soc"] == baseline and row["reason"] == "manualChargeLimit" and row["drain"] is not True
-                for row in active_entries)
+        and all(row["soc"] == baseline and row["reason"] == "manualChargeLimit" for row in active_entries)
     )
     if snapshot["phase"] == "baseline":
         if not corroborated:
             failures.append("baselineNotCorroborated")
         elif not all(power["source"] == "ac" and power["charging"] is False and power["percent"] is not None
-                     and power["percent"] >= baseline for power in (snapshot["power"], power_after)):
+                     and baseline - 5 <= power["percent"] <= baseline + 2
+                     for power in (snapshot["power"], power_after)):
             failures.append("baselineNotHolding")
         baseline_ready = not failures
     else:
