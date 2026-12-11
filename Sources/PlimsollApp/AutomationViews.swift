@@ -103,7 +103,12 @@ struct DepartureRuleRows: View {
                     get: { controls.departureTime },
                     set: { controls.setDepartureTime($0) }
                 ), displayedComponents: .hourAndMinute)
+                .environment(\.timeZone, controls.departureTimeZone)
                 .disabled(!controls.canTopUp)
+                let zone = controls.departureTimeZone
+                let zoneName = zone.localizedName(for: .generic, locale: .current) ?? zone.identifier
+                Text("When enabled, this schedule stays in \(zoneName) even if your Mac travels.")
+                    .foregroundStyle(.secondary)
                 HStack {
                     ForEach(1...7, id: \.self) { weekday in
                         Toggle(Calendar.current.veryShortStandaloneWeekdaySymbols[weekday - 1],

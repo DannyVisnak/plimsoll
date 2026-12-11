@@ -33,6 +33,18 @@ public struct DepartureSchedule: Codable, Equatable {
             TimeZone(identifier: timeZoneIdentifier) != nil && enabledAt.timeIntervalSinceReferenceDate.isFinite
     }
 
+    /// Gives a time-only picker a date on which the configured wall time exists.
+    public func dateForTimePicker(near reference: Date) -> Date? {
+        guard isValid, reference.timeIntervalSinceReferenceDate.isFinite,
+              let zone = TimeZone(identifier: timeZoneIdentifier) else { return nil }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
+        let start = calendar.startOfDay(for: reference)
+        return calendar.nextDate(after: start.addingTimeInterval(-1),
+                                 matching: DateComponents(hour: hour, minute: minute, second: 0),
+                                 matchingPolicy: .strict, repeatedTimePolicy: .first)
+    }
+
     /// Returns an open window, or the latest expired occurrence from today or yesterday.
     public func occurrence(near now: Date) -> Occurrence? {
         guard isValid, now >= enabledAt, let zone = TimeZone(identifier: timeZoneIdentifier) else { return nil }

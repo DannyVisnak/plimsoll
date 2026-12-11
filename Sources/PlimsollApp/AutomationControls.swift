@@ -62,8 +62,7 @@ final class AutomationControls: ObservableObject {
             schedule = saved
             departureEnabled = true
             departureDays = saved.weekdays
-            departureTime = Calendar.current.date(bySettingHour: saved.hour, minute: saved.minute,
-                                                   second: 0, of: Date()) ?? Date()
+            departureTime = saved.dateForTimePicker(near: Date()) ?? Date()
         }
     }
 
@@ -101,6 +100,10 @@ final class AutomationControls: ObservableObject {
     var canEditHeat: Bool { heatEnabled || canHeat }
 
     var configuredLimit: Int? { lastStatus?.native?.currentLimit }
+
+    var departureTimeZone: TimeZone {
+        schedule.flatMap { TimeZone(identifier: $0.timeZoneIdentifier) } ?? .autoupdatingCurrent
+    }
 
     func observe(_ status: AppStatus?, writesApproved: Bool, keepHistory: Bool) async {
         lastStatus = status
@@ -184,10 +187,11 @@ final class AutomationControls: ObservableObject {
             return
         }
         guard canTopUp else { return }
-        let calendar = Calendar.current
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = departureTimeZone
         let dateParts = calendar.dateComponents([.hour, .minute], from: departureTime)
         guard let hour = dateParts.hour, let minute = dateParts.minute else { return }
-        let next = DepartureSchedule(weekdays: departureDays, hour: hour, minute: minute,
+        let next = DepartureSchedule(id: schedule?.id ?? UUID(), weekdays: departureDays, hour: hour, minute: minute,
                                      timeZoneIdentifier: calendar.timeZone.identifier,
                                      leadMinutes: 120, enabledAt: Date())
         guard next.isValid, let encoded = try? JSONEncoder().encode(next) else { return }

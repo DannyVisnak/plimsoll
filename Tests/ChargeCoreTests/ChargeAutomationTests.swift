@@ -242,6 +242,48 @@ final class ChargeAutomationTests: XCTestCase {
         XCTAssertTrue(repeated.events.isEmpty)
     }
 
+    func testExpiredScheduleIDsFreeCapacityWithoutEvictingNearbyDepartures() throws {
+        let day: TimeInterval = 24 * 60 * 60
+        let schedules = (0...32).map { _ in
+            DepartureSchedule(weekdays: Set(1...7), hour: 8, minute: 0, timeZoneIdentifier: "UTC",
+                              leadMinutes: 120, enabledAt: now.addingTimeInterval(-day))
+        }
+        let sample = observation(100, topUp: .inactive(configuredLimit: 80))
+        var state = Automation.State()
+        for schedule in schedules.prefix(32) {
+            let result = evaluate(state, configuration: .init(policy: normal.policy, departure: schedule),
+                                  observation: sample)
+            XCTAssertEqual(result.events, [.departureSatisfied(try XCTUnwrap(schedule.occurrence(near: now)))])
+            state = result.state
+        }
+        let next = try XCTUnwrap(schedules.last)
+        let nextConfiguration = Automation.Configuration(policy: normal.policy, departure: next)
+        XCTAssertEqual(evaluate(state, configuration: nextConfiguration, observation: sample).events,
+                       [.refused(.scheduleLimitReached)])
+
+        let later = now.addingTimeInterval(8 * day)
+        let lateSample = observation(100, age: -8 * day, topUp: .inactive(configuredLimit: 80))
+        let advanced = Automation.evaluate(state: try roundTrip(state), configuration: nextConfiguration,
+                                           capabilities: capabilities, observation: lateSample, now: later)
+        XCTAssertEqual(advanced.events, [.departureSatisfied(try XCTUnwrap(next.occurrence(near: later)))])
+        let repeated = Automation.evaluate(state: try roundTrip(advanced.state), configuration: nextConfiguration,
+                                           capabilities: capabilities, observation: lateSample, now: later)
+        XCTAssertTrue(repeated.events.isEmpty)
+    }
+
+    func testDeparturePickerPreservesStoredWallTimeEvenOnSpringForwardDay() throws {
+        let iso = ISO8601DateFormatter()
+        let springForward = try XCTUnwrap(iso.date(from: "2026-03-08T12:00:00Z"))
+        let schedule = DepartureSchedule(weekdays: [1], hour: 2, minute: 30, timeZoneIdentifier: "America/New_York",
+                                         leadMinutes: 120, enabledAt: springForward.addingTimeInterval(-86400))
+        let editDate = try XCTUnwrap(schedule.dateForTimePicker(near: springForward))
+        XCTAssertEqual(iso.string(from: editDate), "2026-03-09T06:30:00Z")
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: schedule.timeZoneIdentifier))
+        XCTAssertEqual(calendar.component(.hour, from: editDate), 2)
+        XCTAssertEqual(calendar.component(.minute, from: editDate), 30)
+    }
+
     func testCalendarUsesConfiguredZoneAndFirstOccurrenceOnRepeatedHour() throws {
         let formatter = ISO8601DateFormatter()
         let enabled = try XCTUnwrap(formatter.date(from: "2026-10-31T12:00:00Z"))

@@ -181,11 +181,13 @@ public enum ChargeAutomation {
         let policyValid = (try? configuration.policy.validate()) != nil
         let scheduleValid = configuration.departure?.isValid != false
         let scheduleOccurrence = scheduleValid ? configuration.departure?.occurrence(near: now) : nil
+        evaluation.discardExpiredDepartureRecords(at: now)
         var departure: DepartureSchedule.Occurrence?
         if let occurrence = scheduleOccurrence,
-           state.completedDepartures[occurrence.scheduleID].map({ $0 < occurrence.departure }) ?? true {
-            let attempted = state.attemptedDepartures?[occurrence.scheduleID]
-            let knownSchedules = Set(state.completedDepartures.keys).union(state.attemptedDepartures?.keys.map { $0 } ?? [])
+           evaluation.state.completedDepartures[occurrence.scheduleID].map({ $0 < occurrence.departure }) ?? true {
+            let attempted = evaluation.state.attemptedDepartures?[occurrence.scheduleID]
+            let knownSchedules = Set(evaluation.state.completedDepartures.keys)
+                .union(evaluation.state.attemptedDepartures?.keys.map { $0 } ?? [])
             if !knownSchedules.contains(occurrence.scheduleID) && knownSchedules.count >= 32 {
                 evaluation.events.append(.refused(.scheduleLimitReached))
             } else if now >= occurrence.departure {
@@ -390,6 +392,14 @@ private extension ChargeAutomation {
         mutating func recordDeparture(_ occurrence: DepartureSchedule.Occurrence) {
             state.completedDepartures[occurrence.scheduleID] = occurrence.departure
             state.attemptedDepartures?.removeValue(forKey: occurrence.scheduleID)
+        }
+
+        mutating func discardExpiredDepartureRecords(at now: Date) {
+            // The calendar only considers today, yesterday and tomorrow in the saved zone.
+            // Keep a wider window than that lookup even across calendar transitions.
+            let cutoff = now.addingTimeInterval(-7 * 24 * 60 * 60)
+            state.completedDepartures = state.completedDepartures.filter { $0.value >= cutoff }
+            state.attemptedDepartures = state.attemptedDepartures?.filter { $0.value >= cutoff }
         }
 
         mutating func endTopUp(_ reason: EndReason) {
