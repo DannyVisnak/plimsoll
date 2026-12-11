@@ -37,6 +37,7 @@ final class AutomationControls: ObservableObject {
     private var lastStatus: AppStatus?
     private var writesApproved = false
     private var historyEnabled = true
+    private var configurationRevision: UInt64 = 0
 
     init(store: LocalChargingStore, defaults: UserDefaults, adapter: (any VerifiedAutomationAdapter)? = nil) {
         self.store = store
@@ -108,41 +109,48 @@ final class AutomationControls: ObservableObject {
 
     func setHold(_ value: Bool) {
         guard !value || (canInhibit && (configuredLimit ?? 0) > holdLower) else { return }
+        configurationRevision &+= 1
         holdEnabled = value
         defaults.set(value, forKey: "chargeSuite.hold")
     }
 
     func setHeat(_ value: Bool) {
         guard !value || canInhibit else { return }
+        configurationRevision &+= 1
         heatEnabled = value
         defaults.set(value, forKey: "chargeSuite.heat")
     }
 
     func setHoldLower(_ value: Int) {
         guard (20..<min(configuredLimit ?? 80, 95)).contains(value) else { return }
+        configurationRevision &+= 1
         holdLower = value
         defaults.set(value, forKey: "chargeSuite.lower")
     }
 
     func setHeatThreshold(_ value: Int) {
         guard (30...50).contains(value) else { return }
+        configurationRevision &+= 1
         heatThreshold = value
         defaults.set(value, forKey: "chargeSuite.heatThreshold")
     }
 
     func setDepartureTime(_ time: Date) {
+        configurationRevision &+= 1
         departureTime = time
         if departureEnabled { configureDeparture(enabled: true) }
     }
 
     func setDepartureDays(_ days: Set<Int>) {
         guard !days.isEmpty, days.allSatisfy({ (1...7).contains($0) }) else { return }
+        configurationRevision &+= 1
         departureDays = days
         if departureEnabled { configureDeparture(enabled: true) }
     }
 
     func configureDeparture(enabled: Bool) {
         guard enabled else {
+            configurationRevision &+= 1
             schedule = nil
             departureEnabled = false
             defaults.removeObject(forKey: "chargeSuite.departure")
@@ -156,6 +164,7 @@ final class AutomationControls: ObservableObject {
                                      timeZoneIdentifier: calendar.timeZone.identifier,
                                      leadMinutes: 120, enabledAt: Date())
         guard next.isValid, let encoded = try? JSONEncoder().encode(next) else { return }
+        configurationRevision &+= 1
         defaults.set(encoded, forKey: "chargeSuite.departure")
         schedule = next
         departureEnabled = true
@@ -189,6 +198,8 @@ final class AutomationControls: ObservableObject {
             guard let baseline = state?.topUp?.baseline ?? status.chargeLimitBelowFull else { return }
             let policy = ChargePolicy(upperLimit: baseline, lowerLimit: holdEnabled ? holdLower : nil,
                                       heatPauseCelsius: heatEnabled ? Double(heatThreshold) : nil)
+            let admittedRevision = configurationRevision
+            let admittedWriteApproval = writesApproved
             let next = try await store.evaluateAutomation(
                 configuration: ChargeAutomation.Configuration(policy: policy, departure: schedule),
                 capabilities: capabilities, observation: inspection.1,
@@ -197,6 +208,16 @@ final class AutomationControls: ObservableObject {
             state = next.state
             checkRequired = next.state.outcomeUncertain
             guard let command = next.command else { return }
+            guard configurationRevision == admittedRevision, writesApproved == admittedWriteApproval,
+                  lastStatus?.sampledAt == status.sampledAt, status.isFresh(at: Date()) else {
+                // No hardware request was issued. A later evaluation must use fresh evidence.
+                let declined = try await store.resolveAutomation(
+                    commandID: command.id, outcome: .declined, now: Date(), recordEvents: historyEnabled
+                )
+                state = declined.state
+                checkRequired = declined.state.outcomeUncertain
+                return
+            }
             // Only dispatch a new command returned after its state was persisted.
             let outcome = await adapter.execute(command)
             let resolved = try await store.resolveAutomation(commandID: command.id, outcome: outcome,
