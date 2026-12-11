@@ -30,7 +30,7 @@ let package = Package(
         ),
         .target(name: "PlimsollPresentation", dependencies: ["ChargeCore"]),
         .executableTarget(name: "PlimsollApp", dependencies: ["PlimsollPresentation", "ChargeCore"]),
-        .testTarget(name: "PlimsollPresentationTests", dependencies: ["PlimsollPresentation"]),
+        .testTarget(name: "PlimsollPresentationTests", dependencies: ["PlimsollPresentation", "PlimsollApp"]),
         .testTarget(name: "ChargeCoreTests", dependencies: ["ChargeCore"]),
         .testTarget(name: "ChargeHardwareTests", dependencies: ["ChargeCore", "ChargeHardware"]),
         .testTarget(name: "ChargeLabTests", dependencies: ["ChargeLab"]),
