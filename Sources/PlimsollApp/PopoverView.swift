@@ -8,7 +8,8 @@ struct PopoverView: View {
     let delegate: PlimsollDelegate
 
     var body: some View {
-        let values = model.advertisedLimits
+        let values = [80, 85, 90, 95, 100]
+        let available = Set(model.settableLimits)
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("Plimsoll").font(.headline)
@@ -27,10 +28,10 @@ struct PopoverView: View {
             if let detail = model.statusDetail {
                 Text(detail).foregroundStyle(.secondary).font(.subheadline).lineLimit(2).help(detail)
             }
-            if model.writesApproved && !values.isEmpty {
+            if model.writesApproved {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Charge limit")
-                    LimitSegments(values: values, current: model.status?.native?.currentLimit) { target in
+                    LimitSegments(values: values, current: model.status?.native?.currentLimit, enabled: available) { target in
                         Task { await model.setLimit(target) }
                     }
                     .frame(height: 22)
@@ -39,6 +40,22 @@ struct PopoverView: View {
                 }
             } else if !model.setupCompleted || (!model.writesApproved && !model.settableLimits.isEmpty) {
                 Button("Check This Mac") { delegate.showSetup() }
+            }
+            HStack {
+                Button {
+                    Task { await model.applyPreset(.dock) }
+                } label: {
+                    if model.activePreset == .dock { Label("Dock", systemImage: "checkmark") }
+                    else { Text("Dock") }
+                }
+                .disabled(!model.writesApproved || !available.contains(model.dockLimit ?? -1))
+                Button {
+                    Task { await model.applyPreset(.travel) }
+                } label: {
+                    if model.activePreset == .travel { Label("Travel", systemImage: "checkmark") }
+                    else { Text("Travel") }
+                }
+                .disabled(!model.writesApproved || !available.contains(model.travelLimit ?? -1))
             }
             if model.writeNotice == .checkRequired || ["busy", "conflict"].contains(model.status?.native?.state ?? "") {
                 Button("Check Again") { Task { await model.refresh(reconcile: true) } }
@@ -53,6 +70,7 @@ struct PopoverView: View {
                 Menu {
                     Button("Settings…") { delegate.showSettings(.general) }
                     Button("Run Doctor…") { delegate.showDoctor() }
+                    Button("Open Battery Settings…") { model.openBatterySettings() }
                     Button("Restore and Quit…") { delegate.confirmRestore(quit: true) }
                         .disabled(!model.canRestore)
                     Button("Quit Plimsoll") { delegate.confirmQuit() }
@@ -88,6 +106,7 @@ struct MenuBarLabel: View {
 struct LimitSegments: NSViewRepresentable {
     let values: [Int]
     let current: Int?
+    var enabled: Set<Int>? = nil
     let onCommit: (Int) -> Void
 
     @MainActor
@@ -99,7 +118,9 @@ struct LimitSegments: NSViewRepresentable {
             let segment = sender.selectedSegment
             sender.selectedSegment = control.selectedSegment
             guard control.values.indices.contains(segment) else { return }
-            control.onCommit(control.values[segment])
+            let target = control.values[segment]
+            guard control.enabled?.contains(target) != false else { return }
+            control.onCommit(target)
         }
     }
 
@@ -128,6 +149,9 @@ struct LimitSegments: NSViewRepresentable {
         context.coordinator.control = self
         control.selectedSegment = selectedSegment
         control.isEnabled = context.environment.isEnabled
+        for (index, value) in values.enumerated() {
+            control.setEnabled(enabled?.contains(value) ?? true, forSegment: index)
+        }
         control.setAccessibilityValue(current.map { "\($0) percent" })
     }
 }

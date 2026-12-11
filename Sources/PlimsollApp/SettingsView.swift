@@ -1,10 +1,11 @@
 import AppKit
+import PlimsollPresentation
 import ServiceManagement
 import SwiftUI
 
 @MainActor
 final class SettingsNavigation: ObservableObject {
-    enum Tab: Hashable { case general, status, restore }
+    enum Tab: Hashable { case general, status, presets, history }
     @Published var tab: Tab = .general
 }
 
@@ -17,8 +18,9 @@ struct SettingsView: View {
     var body: some View {
         TabView(selection: $navigation.tab) {
             general.tabItem { Label("General", systemImage: "gear") }.tag(SettingsNavigation.Tab.general)
-            status.tabItem { Label("Status", systemImage: "info.circle") }.tag(SettingsNavigation.Tab.status)
-            restore.tabItem { Label("Restore", systemImage: "arrow.uturn.backward") }.tag(SettingsNavigation.Tab.restore)
+            charging.tabItem { Label("Charging", systemImage: "battery.75percent") }.tag(SettingsNavigation.Tab.status)
+            presets.tabItem { Label("Presets", systemImage: "slider.horizontal.3") }.tag(SettingsNavigation.Tab.presets)
+            history.tabItem { Label("History", systemImage: "clock") }.tag(SettingsNavigation.Tab.history)
         }
         .padding(16)
         .frame(minWidth: 450, minHeight: 295)
@@ -50,8 +52,28 @@ struct SettingsView: View {
         .onAppear { model.readLoginStatus() }
     }
 
-    private var status: some View {
+    private var charging: some View {
         Form {
+            Section {
+                LabeledContent("Charge limit") {
+                    let available = Set(model.settableLimits)
+                    LimitSegments(values: [80, 85, 90, 95, 100], current: model.status?.native?.currentLimit,
+                                  enabled: available) { value in
+                        Task { await model.setLimit(value) }
+                    }
+                    .frame(height: 22)
+                    .disabled(!model.writesApproved || available.isEmpty)
+                }
+                Text("Plimsoll asks macOS to stop charging at this level.").foregroundStyle(.secondary)
+                Button("Open Battery Settings…") { model.openBatterySettings() }
+            }
+            Section { statusRows }
+            Section { restoreRows }
+        }
+        .formStyle(.grouped)
+    }
+
+    @ViewBuilder private var statusRows: some View {
             LabeledContent("Battery", value: batteryLine)
             LabeledContent("Limit", value: limitLine)
             LabeledContent("Power", value: powerLine)
@@ -81,8 +103,6 @@ struct SettingsView: View {
             if model.statusCopyFailed {
                 Button("Try Again") { Task { await model.copyStatus() } }
             }
-        }
-        .formStyle(.grouped)
     }
 
     private var batteryLine: String {
@@ -109,8 +129,7 @@ struct SettingsView: View {
         return charging ? "Plugged in, charging" : "Plugged in, not charging"
     }
 
-    private var restore: some View {
-        Form {
+    @ViewBuilder private var restoreRows: some View {
             if let original = model.status?.native?.originalLimit, let owned = model.status?.native?.ownedLimit {
                 Text("Plimsoll changed your limit from \(original)% to \(owned)%.")
             } else if model.status?.native?.hasRecoveryRecord == false {
@@ -129,8 +148,89 @@ struct SettingsView: View {
             } else if let detail = model.statusDetail, model.writeNotice != nil {
                 Text(detail).foregroundStyle(.secondary)
             }
+    }
+
+    private var presets: some View {
+        Form {
+            presetPicker(.dock, title: "Dock")
+            presetPicker(.travel, title: "Travel")
+            Text("Presets change only when you choose one, unless you turn on rules.")
+                .foregroundStyle(.secondary)
+            if model.localStoreUnavailable {
+                Text("Plimsoll couldn't check this. Try again.")
+                Button("Check Again") { Task { await model.refresh() } }
+            }
         }
         .formStyle(.grouped)
+    }
+
+    private func presetPicker(_ preset: ChargePreset, title: String) -> some View {
+        let options = model.advertisedLimits
+        let saved = model.presetLimit(preset)
+        let choices = Array(Set(options + (saved.map { [$0] } ?? []))).sorted()
+        return Picker(title, selection: Binding<Int?>(
+            get: { model.presetLimit(preset) },
+            set: { if let value = $0 { Task { await model.savePreset(preset, limit: value) } } }
+        )) {
+            Text("Choose your limit").tag(nil as Int?)
+            ForEach(choices, id: \.self) { value in
+                Text("\(value)%").tag(Optional(value)).disabled(!options.contains(value))
+            }
+        }
+        .disabled(!model.writesApproved || options.isEmpty)
+    }
+
+    @State private var confirmsDeleteHistory = false
+
+    private var history: some View {
+        Form {
+            Toggle("Keep charging history", isOn: Binding(
+                get: { model.keepChargingHistory },
+                set: { value in Task { await model.setHistoryEnabled(value) } }
+            ))
+            Text("Stored only on this Mac. Plimsoll keeps recent events and sends nothing anywhere.")
+                .foregroundStyle(.secondary)
+            Button("Delete History…") { confirmsDeleteHistory = true }
+            if model.localStoreUnavailable {
+                Text("Plimsoll couldn't check this. Try again.")
+                Button("Check Again") { Task { await model.refresh() } }
+            } else if !model.keepChargingHistory {
+                Text("History is off.")
+            } else if model.history.isEmpty {
+                Text("No events yet.")
+            } else {
+                ForEach(Array(model.history.enumerated()), id: \.offset) { _, event in
+                    LabeledContent {
+                        timelineLabel(event)
+                    } label: {
+                        Text(event.occurredAt.formatted(date: .abbreviated, time: .shortened))
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .confirmationDialog("Delete all charging history? This can't be undone.",
+                            isPresented: $confirmsDeleteHistory, titleVisibility: .visible) {
+            Button("Delete", role: .destructive) { Task { await model.deleteHistory() } }
+            Button("Cancel", role: .cancel) {}
+        }
+    }
+
+    @ViewBuilder private func timelineLabel(_ event: ChargingTimelineEvent) -> some View {
+        switch event.kind {
+        case .powerConnected: Text("Plugged in")
+        case .powerDisconnected: Text("Unplugged")
+        case .chargingStarted: Text("Charging")
+        case .chargingStopped: Text("Paused")
+        case .presetApplied:
+            Text(event.preset == .dock ? "Dock preset applied" : "Travel preset applied")
+        case .limitChanged:
+            Text("Charge limit")
+            if let before = event.previousLimit, let after = event.limit { Text("\(before)% → \(after)%") }
+        case .aboveLimitObserved:
+            if let percent = event.batteryPercent { Text("Above your limit: \(percent)%") }
+        case .aboveLimitCleared: Text("Charge limit")
+        }
     }
 }
 

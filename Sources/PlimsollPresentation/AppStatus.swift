@@ -51,6 +51,7 @@ public struct AppStatus: Sendable {
         return value
     }
     public var externalPower: Bool { payload.powerSource == "external" }
+    var onBatteryPower: Bool { payload.powerSource == "battery" }
     public var charging: Bool? { payload.isCharging }
     public var state: String { payload.state }
     public var stateLine: String { payload.stateLine }

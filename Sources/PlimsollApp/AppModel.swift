@@ -35,16 +35,32 @@ final class AppModel: ObservableObject {
     @Published private(set) var doctorIsRunning = false
     @Published private(set) var statusCopyFailed = false
     @Published private(set) var doctorSaveFailed = false
+    @Published private(set) var dockLimit: Int?
+    @Published private(set) var travelLimit: Int?
+    @Published private(set) var activePreset: ChargePreset?
+    @Published private(set) var history: [ChargingTimelineEvent] = []
+    @Published private(set) var keepChargingHistory: Bool
+    @Published private(set) var localStoreUnavailable = false
+
 
     private let client: any PlimsollClient
     private let defaults: UserDefaults
+    private let localStore: LocalChargingStore
+    private var loadedPresets = false
+    private var historyRevision = 0
     private var statusRead: Task<AppStatus?, Never>?
     private var confirmationID = UUID()
     private var skipQuitConfirmation: Bool
 
-    init(client: any PlimsollClient = BundledPlimsoll(), defaults: UserDefaults = .standard) {
+    init(
+        client: any PlimsollClient = BundledPlimsoll(),
+        defaults: UserDefaults = .standard,
+        localStore: LocalChargingStore = LocalChargingStore()
+    ) {
         self.client = client
         self.defaults = defaults
+        self.localStore = localStore
+        keepChargingHistory = defaults.object(forKey: "keepChargingHistory") as? Bool ?? true
         showPercent = defaults.bool(forKey: "showPercent")
         hardwarePercent = defaults.bool(forKey: "hardwarePercent")
         setupCompleted = defaults.bool(forKey: "setupCompleted")
@@ -95,6 +111,9 @@ final class AppModel: ObservableObject {
         let canReconcileRemoval = writeNotice == .removeUnconfirmed && next?.removalConfirmation(at: Date()) != nil
         if reconcile && (stable || canReconcileRemoval) { writeNotice = nil }
         status = next
+        if let activePreset, next?.native?.currentLimit != presetLimit(activePreset) { self.activePreset = nil }
+        if !loadedPresets { await loadPresets() }
+        await recordHistory(next)
     }
 
     private func readStatus() async -> AppStatus? {
@@ -107,7 +126,9 @@ final class AppModel: ObservableObject {
     }
 
     @discardableResult
-    func setLimit(_ percent: Int, duringSetup: Bool = false) async -> Bool {
+    func setLimit(
+        _ percent: Int, duringSetup: Bool = false, preset: ChargePresetRequest? = nil
+    ) async -> Bool {
         guard (duringSetup || writesApproved), settableLimits.contains(percent) else { return false }
         operation = .setting(percent)
         writeNotice = nil
@@ -119,7 +140,9 @@ final class AppModel: ObservableObject {
             return false
         }
         let result = try? await client.setLimit(percent)
-        status = try? await client.status()
+        let next = try? await client.status()
+        status = next
+        await recordHistory(next, preset: preset, result: result)
         operation = nil
         let confirmed = result?.confirmsSet(percent) == true && status?.native?.currentLimit == percent
         guard confirmed else {
@@ -127,6 +150,7 @@ final class AppModel: ObservableObject {
                 ? .checkRequired : .setFailed(percent, status?.native?.currentLimit)
             return false
         }
+        activePreset = preset?.preset
         let confirmation = UUID()
         confirmationID = confirmation
         writeNotice = .setConfirmed(percent)
@@ -161,7 +185,9 @@ final class AppModel: ObservableObject {
             writeNotice = (result == nil || result?.result == "notConfirmed") ? .checkRequired : .restoreFailed
             return false
         }
+        activePreset = nil
         writeNotice = .restored(approval.originalLimit)
+        await recordHistory(next)
         return true
     }
 
@@ -193,14 +219,123 @@ final class AppModel: ObservableObject {
                 return false
             }
         }
-        let ownKeys = ["showPercent", "hardwarePercent", "setupCompleted", "writesApproved", "skipQuitConfirmation"]
+        do {
+            try await localStore.clear()
+        } catch {
+            writeNotice = .removeUnconfirmed
+            return false
+        }
+        let ownKeys = ["showPercent", "hardwarePercent", "setupCompleted", "writesApproved",
+                       "skipQuitConfirmation", "keepChargingHistory"]
         for key in ownKeys { defaults.removeObject(forKey: key) }
         return true
+    }
+
+    func presetLimit(_ preset: ChargePreset) -> Int? {
+        switch preset {
+        case .dock: return dockLimit
+        case .travel: return travelLimit
+        }
+    }
+
+    private func loadPresets() async {
+        do {
+            dockLimit = try await localStore.presetLimit(.dock)
+            travelLimit = try await localStore.presetLimit(.travel)
+            loadedPresets = true
+            localStoreUnavailable = false
+        } catch {
+            localStoreUnavailable = true
+        }
+    }
+
+    func savePreset(_ preset: ChargePreset, limit: Int) async {
+        guard writesApproved, operation == nil, let status else { return }
+        do {
+            guard try await localStore.savePreset(preset, limit: limit, status: status, at: Date()) else { return }
+            await loadPresets()
+            if activePreset == preset, self.status?.native?.currentLimit != limit { activePreset = nil }
+        } catch {
+            localStoreUnavailable = true
+        }
+    }
+
+    func applyPreset(_ preset: ChargePreset) async {
+        guard writesApproved, operation == nil, let status else { return }
+        do {
+            guard let request = try await localStore.preparePreset(preset, status: status, at: Date()) else { return }
+            await setLimit(request.limit, preset: request)
+        } catch {
+            localStoreUnavailable = true
+        }
+    }
+
+    func setHistoryEnabled(_ enabled: Bool) async {
+        guard keepChargingHistory != enabled else { return }
+        historyRevision &+= 1
+        let revision = historyRevision
+        // Disabling takes effect before waiting on any older sample.
+        if !enabled {
+            keepChargingHistory = false
+            defaults.set(false, forKey: "keepChargingHistory")
+            history = []
+        }
+        do {
+            try await localStore.resetObservationCheckpoint(at: Date())
+            guard historyRevision == revision else { return }
+            keepChargingHistory = enabled
+            defaults.set(enabled, forKey: "keepChargingHistory")
+            if enabled {
+                let restoredHistory = try await localStore.timeline(at: Date())
+                guard historyRevision == revision, keepChargingHistory else { return }
+                history = restoredHistory.reversed().map { $0 }
+            }
+            localStoreUnavailable = false
+        } catch {
+            localStoreUnavailable = true
+        }
+    }
+
+    func deleteHistory() async {
+        historyRevision &+= 1
+        do {
+            try await localStore.clearTimeline(at: Date())
+            history = []
+            localStoreUnavailable = false
+        } catch {
+            localStoreUnavailable = true
+        }
+    }
+
+    private func recordHistory(
+        _ sample: AppStatus?, preset: ChargePresetRequest? = nil, result: AppCommandResult? = nil
+    ) async {
+        guard keepChargingHistory, let sample else { return }
+        let revision = historyRevision
+        do {
+            let time = Date()
+            var recordedPreset = false
+            if let preset, let result {
+                recordedPreset = try await localStore.recordVerifiedPreset(preset, result: result, status: sample, at: time)
+            }
+            if !recordedPreset { try await localStore.record(sample, at: time) }
+            let recorded = try await localStore.timeline(at: time)
+            guard keepChargingHistory, revision == historyRevision else { return }
+            history = Array(recorded.reversed())
+            localStoreUnavailable = false
+        } catch {
+            localStoreUnavailable = true
+        }
     }
 
     private func statusAfterApproval() async -> AppStatus? {
         if let statusRead { _ = await statusRead.value }
         return try? await client.status()
+    }
+
+    func openBatterySettings() {
+        guard let url = URL(string: "x-apple.systempreferences:com.apple.Battery-Settings.extension") else { return }
+        NSWorkspace.shared.open(url)
     }
 
     func copyStatus() async {
