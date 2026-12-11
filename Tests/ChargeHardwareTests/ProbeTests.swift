@@ -618,7 +618,7 @@ final class ProbeTests: XCTestCase {
             #"if try NativeLimitCommand\.runWorkerIfRequested\(arguments\) \{ exit\(0\) \}\s+switch try ProbeOptions\(arguments\)"#,
             #"case \.status\(let json\):\s+let native = json \? NativeLimitCommand\.status\(\) : nil"#,
             #"case \.set\(let target, let json\):\s+exit\(try emit\(NativeLimitCommand\.set\(target\), json: json\)\)"#,
-            #"case \.restore\(let json(?:, let revision)?\), \.uninstall\(let json(?:, let revision)?\):\s+exit\(try emit\(NativeLimitCommand\.restore\((?:revision: revision)?\), json: json\)\)"#,
+            #"(?:case \.restore\(let json\), \.uninstall\(let json\):\s+exit\(try emit\(NativeLimitCommand\.restore\(\), json: json\)\)|case \.restore\(let json, let revision\), \.uninstall\(let json, let revision\):\s+exit\(try emit\(NativeLimitCommand\.restore\(revision: revision\), json: json\)\))"#,
             #"case \.doctor\(let json, let outputPath\):\s+let data = try CapabilityProbe\(\)\.render\(json: json\)"#
         ]
         for pattern in dispatchRules {

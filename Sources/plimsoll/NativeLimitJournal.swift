@@ -6,7 +6,14 @@ struct NativeLimitJournal {
         case busy, missingLock, inaccessible, invalidRecord
     }
 
+    struct Snapshot: Codable {
+        let record: NativeLimitRecord
+        let revision: UUID
+        fileprivate let machineBinding: String
+    }
+
     private let directory: URL
+    private let machineBinding: String?
     private var recordPath: String { directory.appendingPathComponent("charge-limit.json").path }
     private var lockPath: String { directory.appendingPathComponent("transaction.lock").path }
 
@@ -15,8 +22,9 @@ struct NativeLimitJournal {
         .appendingPathComponent("Application Support", isDirectory: true)
         .appendingPathComponent("Plimsoll", isDirectory: true)
 
-    init?(at directory: URL, create: Bool) throws {
+    init?(at directory: URL, create: Bool, machineBinding: String?) throws {
         self.directory = directory
+        self.machineBinding = machineBinding
         var info = stat()
         if lstat(directory.path, &info) != 0 {
             guard errno == ENOENT else { throw Failure.inaccessible }
@@ -47,21 +55,28 @@ struct NativeLimitJournal {
         return try operation()
     }
 
-    func read() throws -> NativeLimitRecord? {
+    static func matches(_ expected: UUID?, stored: Snapshot?) -> Bool {
+        guard let expected = expected else { return true }
+        return stored?.revision == expected
+    }
+
+    func read() throws -> Snapshot? {
         let fd = open(recordPath, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         if fd < 0 && errno == ENOENT { return nil }
         guard fd >= 0 else { throw Failure.invalidRecord }
         let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         let info = try regularFile(fd)
-        guard (1...4096).contains(info.st_size), let data = try file.read(upToCount: 4097),
-              data.count == Int(info.st_size), let record = try? JSONDecoder().decode(NativeLimitRecord.self, from: data),
-              record.isValid else { throw Failure.invalidRecord }
-        return record
+        guard let binding = machineBinding, (1...4096).contains(info.st_size),
+              let data = try file.read(upToCount: 4097), data.count == Int(info.st_size),
+              let saved = try? JSONDecoder().decode(Snapshot.self, from: data),
+              saved.machineBinding == binding, saved.record.isValid else { throw Failure.invalidRecord }
+        return saved
     }
 
     func save(_ record: NativeLimitRecord) throws {
-        guard record.isValid else { throw Failure.invalidRecord }
-        let data = try JSONEncoder().encode(record)
+        guard let binding = machineBinding, record.isValid else { throw Failure.invalidRecord }
+        _ = try read()
+        let data = try JSONEncoder().encode(Snapshot(record: record, revision: UUID(), machineBinding: binding))
         let temporaryPath = directory.appendingPathComponent(".charge-limit.\(UUID().uuidString)").path
         let fd = open(temporaryPath, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0o600)
         guard fd >= 0 else { throw Failure.inaccessible }
@@ -74,6 +89,7 @@ struct NativeLimitJournal {
     }
 
     func clear() throws {
+        guard try read() != nil else { throw Failure.invalidRecord }
         guard unlink(recordPath) == 0 else { throw Failure.inaccessible }
         try Self.syncDirectory(directory.path)
     }

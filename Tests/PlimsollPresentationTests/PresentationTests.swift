@@ -4,6 +4,7 @@ import XCTest
 
 final class PresentationTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_000)
+    private let revision = UUID(uuidString: "BD16B75F-8638-4AF5-B66C-B4720379BB56")!
 
     func testReadyStatusOnlyOffersVerifiedConstrainedValues() throws {
         let status = try status(native: "ready", values: "[100,90,80,85,80]")
@@ -55,14 +56,45 @@ final class PresentationTests: XCTestCase {
         XCTAssertEqual(try result("externalChange", limit: 90).restoreOutcome(original: 80), .unconfirmed)
     }
 
-    func testRemovalOnlyContinuesAfterProvingThereIsNoRecoveryRecord() throws {
-        let empty = try status(native: "unsupported", hasRecord: false)
+    func testMissingOrInvalidRevisionPreventsOwnershipBasedRestoreAndRemoval() throws {
+        for value in ["null", "\"invalid\""] {
+            let status = try status(native: "ready", revisionField: value)
+            XCTAssertFalse(status.canRestore(at: now))
+            XCTAssertNil(status.removalConfirmation(at: now))
+        }
+        let older = try status(native: "ready", revisionField: "")
+        XCTAssertFalse(older.canRestore(at: now))
+    }
+
+    func testSameOriginalValueDoesNotAuthorizeAReplacementRevision() throws {
+        let before = try status(native: "ready")
+        let changed = try status(native: "ready", revisionField: "\"830580AD-A89A-4594-A1CD-08DF213DC64C\"")
+        let confirmation = try XCTUnwrap(before.restoreConfirmation(at: now))
+        XCTAssertEqual(confirmation.revision, revision)
+        XCTAssertEqual(confirmation.originalLimit, 80)
+        XCTAssertNotEqual(changed.restoreConfirmation(at: now), confirmation)
+        XCTAssertNotEqual(changed.removalConfirmation(at: now), before.removalConfirmation(at: now))
+    }
+
+    func testRemovalWithoutARecordOnlyAllowsLocalCleanup() throws {
+        let empty = try status(native: "unsupported", original: "null", hasRecord: false, revisionField: "null")
+        let busy = try status(native: "busy", original: "null", hasRecord: false, revisionField: "null")
+        let inconsistent = try status(native: "ready", hasRecord: false)
+        XCTAssertEqual(empty.removalConfirmation(at: now), .settingsOnly)
+        XCTAssertNil(empty.removalConfirmation(at: now.addingTimeInterval(31)))
+        XCTAssertNil(busy.removalConfirmation(at: now))
+        XCTAssertNil(inconsistent.removalConfirmation(at: now))
+    }
+
+    func testOwnedRemovalRequiresCorroboratedRestoreAndNoRemainingRecord() throws {
+        let empty = try status(native: "ready", original: "null", hasRecord: false, revisionField: "null", current: 80)
         let owned = try status(native: "ready")
-        let noRecord = try result("noRecord", limit: 0)
-        XCTAssertTrue(noRecord.confirmsRemoval(original: nil, status: empty))
-        XCTAssertFalse(noRecord.confirmsRemoval(original: nil, status: owned))
-        XCTAssertFalse(noRecord.confirmsRemoval(original: nil, status: nil))
-        XCTAssertFalse(try result("externalChange", limit: 90).confirmsRemoval(original: 80, status: empty))
+        let restored = try result("restored", limit: 80)
+        XCTAssertTrue(restored.confirmsRestore(original: 80, status: empty))
+        XCTAssertFalse(restored.confirmsRestore(original: 80, status: owned))
+        XCTAssertFalse(restored.confirmsRestore(original: 80, status: nil))
+        XCTAssertFalse(try result("revisionMismatch", limit: 80).confirmsRestore(original: 80, status: empty))
+        XCTAssertFalse(try result("noRecord", limit: 80).confirmsRestore(original: 80, status: empty))
     }
 
     func testStatusDoesNotInventDisplayAndHardwarePercentages() throws {
@@ -72,9 +104,11 @@ final class PresentationTests: XCTestCase {
         XCTAssertNil(status.hardwarePercent)
     }
 
-    private func status(native: String?, values: String = "[80,90]", power: String = "external", original: String = "80", hasRecord: Bool = true) throws -> AppStatus {
+    private func status(native: String?, values: String = "[80,90]", power: String = "external", original: String = "80", hasRecord: Bool = true, revisionField: String? = nil, current: Int = 90) throws -> AppStatus {
+        let revisionValue = revisionField ?? "\"\(revision.uuidString)\""
+        let revisionJSON = revisionValue.isEmpty ? "" : ",\"revision\":\(revisionValue)"
         let additional = native.map { state in
-            ",\"native\":{\"state\":\"\(state)\",\"settableLimits\":\(values),\"originalLimit\":\(original),\"ownedLimit\":90,\"currentLimit\":90,\"hasRecoveryRecord\":\(hasRecord),\"canRestore\":true}"
+            ",\"native\":{\"state\":\"\(state)\",\"settableLimits\":\(values),\"originalLimit\":\(original),\"ownedLimit\":\(hasRecord ? "90" : "null"),\"currentLimit\":\(current),\"hasRecoveryRecord\":\(hasRecord),\"canRestore\":true\(revisionJSON)}"
         } ?? ""
         let json = "{\"percent\":78,\"limit\":90,\"powerSource\":\"\(power)\",\"isCharging\":true,\"state\":\"chargingTowardLimit\",\"stateLine\":\"Charging to 90%\"\(additional)}"
         return try AppStatus(data: Data(json.utf8), sampledAt: now)

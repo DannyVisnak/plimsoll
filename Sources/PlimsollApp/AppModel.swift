@@ -66,15 +66,19 @@ final class AppModel: ObservableObject {
         return status?.settableLimits(at: Date()) ?? []
     }
 
-    var canRestore: Bool {
-        guard operation == nil, writeNotice != .checkRequired else { return false }
-        return status?.canRestore(at: Date()) == true
+    var restoreConfirmation: AppStatus.RestoreConfirmation? {
+        guard operation == nil, writeNotice != .checkRequired else { return nil }
+        return status?.restoreConfirmation(at: Date())
     }
 
-    var canRemove: Bool {
-        guard operation == nil, writeNotice != .checkRequired, writeNotice != .removeUnconfirmed else { return false }
-        return status?.canRemove(at: Date()) == true
+    var canRestore: Bool { restoreConfirmation != nil }
+
+    var removalConfirmation: AppStatus.RemovalConfirmation? {
+        guard operation == nil, writeNotice != .checkRequired, writeNotice != .removeUnconfirmed else { return nil }
+        return status?.removalConfirmation(at: Date())
     }
+
+    var canRemove: Bool { removalConfirmation != nil }
 
     func startStatusOnly() {
         setupCompleted = true
@@ -86,7 +90,7 @@ final class AppModel: ObservableObject {
         let next = await readStatus()
         guard operation == nil else { return }
         let stable = ["ready", "recoveryRequired"].contains(next?.native?.state ?? "") && next?.native?.currentLimit != nil
-        let canReconcileRemoval = writeNotice == .removeUnconfirmed && next?.native?.hasRecoveryRecord == false
+        let canReconcileRemoval = writeNotice == .removeUnconfirmed && next?.removalConfirmation(at: Date()) != nil
         if reconcile && (stable || canReconcileRemoval) { writeNotice = nil }
         status = next
     }
@@ -137,47 +141,47 @@ final class AppModel: ObservableObject {
     }
 
     @discardableResult
-    func restore(expectedOriginal original: Int) async -> Bool {
-        guard canRestore, status?.native?.originalLimit == original else { return false }
+    func restore(_ approval: AppStatus.RestoreConfirmation) async -> Bool {
+        guard operation == nil, writeNotice != .checkRequired else { return false }
         operation = .restoring
         defer { operation = nil }
         writeNotice = nil
-        let verified = await readStatus()
-        guard verified?.canRestore(at: Date()) == true, verified?.native?.originalLimit == original else {
+        let verified = await statusAfterApproval()
+        guard verified?.restoreConfirmation(at: Date()) == approval else {
             status = verified
             writeNotice = .restoreFailed
             return false
         }
-        let result = try? await client.restore()
+        let result = try? await client.restore(revision: approval.revision)
         let next = try? await client.status()
         status = next
-        switch result?.restoreOutcome(original: original) ?? .unconfirmed {
-        case .restored(let limit) where next?.native?.currentLimit == limit && next?.native?.hasRecoveryRecord == false:
-            writeNotice = .restored(limit)
-        default:
+        guard result?.confirmsRestore(original: approval.originalLimit, status: next) == true else {
             writeNotice = (result == nil || result?.result == "notConfirmed") ? .checkRequired : .restoreFailed
             return false
         }
+        writeNotice = .restored(approval.originalLimit)
         return true
     }
 
-    func remove(expectedOriginal original: Int?) async -> Bool {
-        guard canRemove, status?.native?.originalLimit == original else { return false }
+    func remove(_ approval: AppStatus.RemovalConfirmation) async -> Bool {
+        guard operation == nil, writeNotice != .checkRequired, writeNotice != .removeUnconfirmed else { return false }
         operation = .removing
         defer { operation = nil }
         writeNotice = nil
-        let verified = await readStatus()
-        guard verified?.canRemove(at: Date()) == true, verified?.native?.originalLimit == original else {
-            status = verified
+        let verified = await statusAfterApproval()
+        status = verified
+        guard verified?.removalConfirmation(at: Date()) == approval else {
             writeNotice = .removeUnconfirmed
             return false
         }
-        let result = try? await client.uninstall()
-        let next = try? await client.status()
-        status = next
-        guard result?.confirmsRemoval(original: original, status: next) == true else {
-            writeNotice = .removeUnconfirmed
-            return false
+        if case .restore(let recovery) = approval {
+            let result = try? await client.uninstall(revision: recovery.revision)
+            let next = try? await client.status()
+            status = next
+            guard result?.confirmsRestore(original: recovery.originalLimit, status: next) == true else {
+                writeNotice = .removeUnconfirmed
+                return false
+            }
         }
         readLoginStatus()
         if loginStatus == .enabled || loginStatus == .requiresApproval {
@@ -190,6 +194,11 @@ final class AppModel: ObservableObject {
         let ownKeys = ["showPercent", "hardwarePercent", "setupCompleted", "writesApproved", "skipQuitConfirmation"]
         for key in ownKeys { defaults.removeObject(forKey: key) }
         return true
+    }
+
+    private func statusAfterApproval() async -> AppStatus? {
+        if let statusRead { _ = await statusRead.value }
+        return try? await client.status()
     }
 
     func copyStatus() async {

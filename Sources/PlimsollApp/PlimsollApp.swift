@@ -75,7 +75,8 @@ final class PlimsollDelegate: NSObject, NSApplicationDelegate {
     }
 
     func confirmRestore(quit: Bool) {
-        guard model.canRestore, let prior = model.status?.native?.originalLimit else { return }
+        guard let approval = model.restoreConfirmation else { return }
+        let prior = approval.originalLimit
         let dialog = NSAlert()
         dialog.messageText = "Put back your previous setting?"
         dialog.informativeText = quit
@@ -86,7 +87,7 @@ final class PlimsollDelegate: NSObject, NSApplicationDelegate {
         present(dialog) { [weak self] response in
             guard let self, response == .alertFirstButtonReturn else { return }
             Task {
-                let restored = await self.model.restore(expectedOriginal: prior)
+                let restored = await self.model.restore(approval)
                 if restored, quit {
                     let result = NSAlert()
                     result.messageText = "Restored. macOS reports \(prior)% in both places Plimsoll checks."
@@ -100,12 +101,11 @@ final class PlimsollDelegate: NSObject, NSApplicationDelegate {
     }
 
     func confirmRemove() {
-        guard model.canRemove else { return }
-        let prior = model.status?.native?.originalLimit
+        guard let approval = model.removalConfirmation else { return }
         let dialog = NSAlert()
         dialog.messageText = "Remove Plimsoll from this Mac?"
         var steps: [String] = []
-        if let prior {
+        if let prior = approval.originalLimit {
             steps.append("Put back the charge limit you had before (\(prior)%), unless you changed it yourself since.")
             steps.append("Check that macOS reports it.")
         }
@@ -118,7 +118,7 @@ final class PlimsollDelegate: NSObject, NSApplicationDelegate {
         present(dialog) { [weak self] response in
             guard let self, response == .alertSecondButtonReturn else { return }
             Task {
-                if await self.model.remove(expectedOriginal: prior) {
+                if await self.model.remove(approval) {
                     NSApp.terminate(nil)
                 }
             }

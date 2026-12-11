@@ -20,7 +20,7 @@ struct NativeLimitRecord: Codable, Equatable {
 
 enum NativeLimitResult: String, Codable, Error {
     case applied, restored, unchanged, noRecord, unsupported, unplugged, unavailable, busy
-    case externalChange, recoveryRequired, notConfirmed, invalidLimit, conflict
+    case externalChange, recoveryRequired, notConfirmed, invalidLimit, conflict, revisionMismatch
 
     var exitStatus: Int32 {
         switch self {

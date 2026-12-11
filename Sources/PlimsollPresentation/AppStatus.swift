@@ -31,6 +31,7 @@ public struct AppStatus: Sendable {
         public let currentLimit: Int?
         public let hasRecoveryRecord: Bool
         let canRestore: Bool
+        let revision: String?
     }
 
     private let payload: Payload
@@ -72,18 +73,39 @@ public struct AppStatus: Sendable {
         return [80, 90].filter { native?.settableLimits.contains($0) == true }
     }
 
-    public func canRestore(at now: Date) -> Bool {
-        guard isFresh(at: now), externalPower, let native,
-              native.state == "ready" || native.state == "recoveryRequired",
-              native.originalLimit == 80 || native.originalLimit == 90 else { return false }
-        return native.hasRecoveryRecord && native.canRestore
+    public struct RestoreConfirmation: Equatable, Sendable {
+        public let originalLimit: Int
+        public let revision: UUID
     }
 
-    public func canRemove(at now: Date) -> Bool {
+    public enum RemovalConfirmation: Equatable, Sendable {
+        case settingsOnly
+        case restore(RestoreConfirmation)
+
+        public var originalLimit: Int? {
+            if case .restore(let confirmation) = self { return confirmation.originalLimit }
+            return nil
+        }
+    }
+
+    public func canRestore(at now: Date) -> Bool { restoreConfirmation(at: now) != nil }
+
+    public func restoreConfirmation(at now: Date) -> RestoreConfirmation? {
+        guard isFresh(at: now), externalPower, let native,
+              native.state == "ready" || native.state == "recoveryRequired",
+              native.hasRecoveryRecord, native.canRestore,
+              let original = native.originalLimit, original == 80 || original == 90,
+              let value = native.revision, let revision = UUID(uuidString: value) else { return nil }
+        return RestoreConfirmation(originalLimit: original, revision: revision)
+    }
+
+    public func removalConfirmation(at now: Date) -> RemovalConfirmation? {
         let age = now.timeIntervalSince(sampledAt)
-        guard (0...30).contains(age), let native else { return false }
-        if native.hasRecoveryRecord { return canRestore(at: now) }
-        return native.state != "busy" && native.state != "recoveryRequired"
+        guard (0...30).contains(age), let native else { return nil }
+        if native.hasRecoveryRecord { return restoreConfirmation(at: now).map(RemovalConfirmation.restore) }
+        guard native.revision == nil, native.originalLimit == nil, native.ownedLimit == nil,
+              ["ready", "unplugged", "unavailable", "unsupported", "conflict"].contains(native.state) else { return nil }
+        return .settingsOnly
     }
 
     public func isFresh(at now: Date) -> Bool {
@@ -110,10 +132,8 @@ public struct AppCommandResult: Decodable, Sendable {
         (result == "applied" || result == "unchanged") && currentLimit == requested
     }
 
-    public func confirmsRemoval(original: Int?, status: AppStatus?) -> Bool {
+    public func confirmsRestore(original: Int, status: AppStatus?) -> Bool {
         guard let status, status.native?.hasRecoveryRecord == false else { return false }
-        if result == "noRecord" { return true }
-        guard let original else { return false }
         return restoreOutcome(original: original) == .restored(original) && status.native?.currentLimit == original
     }
 

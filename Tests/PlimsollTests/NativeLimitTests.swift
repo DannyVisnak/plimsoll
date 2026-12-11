@@ -69,9 +69,9 @@ final class NativeLimitTests: XCTestCase {
     func testJournalReopensPendingWriteAndSerializesOperations() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
-        XCTAssertNil(try NativeLimitJournal(at: directory, create: false))
-        let first = try XCTUnwrap(NativeLimitJournal(at: directory, create: true))
-        let later = try XCTUnwrap(NativeLimitJournal(at: directory, create: false))
+        XCTAssertNil(try NativeLimitJournal(at: directory, create: false, machineBinding: "test-device"))
+        let first = try XCTUnwrap(NativeLimitJournal(at: directory, create: true, machineBinding: "test-device"))
+        let later = try XCTUnwrap(NativeLimitJournal(at: directory, create: false, machineBinding: "test-device"))
         let pending = NativeLimitRecord(original: 80, owned: nil, pending: 90)
 
         try first.withLock(create: true) {
@@ -83,13 +83,92 @@ final class NativeLimitTests: XCTestCase {
             }
         }
         try later.withLock(create: false) {
-            XCTAssertEqual(try later.read(), pending)
+            XCTAssertEqual(try later.read()?.record, pending)
             let confirmed = try XCTUnwrap(pending.confirming(90))
             try later.save(confirmed)
-            XCTAssertEqual(try later.read(), confirmed)
+            XCTAssertEqual(try later.read()?.record, confirmed)
             try later.clear()
             XCTAssertNil(try later.read())
         }
+    }
+
+    func testJournalRejectsMissingOrMigratedBindingAndRetainsRecord() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let original = try XCTUnwrap(NativeLimitJournal(at: folder, create: true, machineBinding: "device-a"))
+        let pending = NativeLimitRecord(original: 80, owned: nil, pending: 90)
+        try original.withLock(create: true) { try original.save(pending) }
+
+        for binding in [nil, "device-b"] {
+            let migrated = try XCTUnwrap(NativeLimitJournal(at: folder, create: false, machineBinding: binding))
+            XCTAssertThrowsError(try migrated.read())
+            XCTAssertThrowsError(try migrated.save(pending))
+            XCTAssertThrowsError(try migrated.clear())
+        }
+        XCTAssertEqual(try original.read()?.record, pending)
+    }
+
+    func testLegacyRecordWithoutDeviceBindingIsNeverAdoptedOrRemoved() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let journal = try XCTUnwrap(NativeLimitJournal(at: folder, create: true, machineBinding: "device-a"))
+        let path = folder.appendingPathComponent("charge-limit.json")
+        let pending = NativeLimitRecord(original: 80, owned: nil, pending: 90)
+        let legacy = try JSONEncoder().encode(pending)
+        try legacy.write(to: path)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path.path)
+
+        try journal.withLock(create: true) {
+            XCTAssertThrowsError(try journal.read())
+            XCTAssertThrowsError(try journal.save(pending))
+            XCTAssertThrowsError(try journal.clear())
+            XCTAssertEqual(try Data(contentsOf: path), legacy)
+        }
+    }
+
+    func testExpectedRevisionCannotMatchAfterJournalWasReplaced() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let journal = try XCTUnwrap(NativeLimitJournal(at: folder, create: true, machineBinding: "device-a"))
+        let pending = NativeLimitRecord(original: 80, owned: nil, pending: 90)
+        try journal.withLock(create: true) {
+            try journal.save(pending)
+            let first = try XCTUnwrap(journal.read())
+            XCTAssertTrue(NativeLimitJournal.matches(first.revision, stored: try journal.read()))
+            try journal.save(pending)
+            let second = try XCTUnwrap(journal.read())
+            XCTAssertNotEqual(first.revision, second.revision)
+            XCTAssertFalse(NativeLimitJournal.matches(first.revision, stored: second))
+            XCTAssertFalse(NativeLimitJournal.matches(first.revision, stored: nil))
+            XCTAssertTrue(NativeLimitJournal.matches(nil, stored: second))
+        }
+    }
+
+    func testMachineLockSerializesSeparateOpensAndDetectsReplacement() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let path = folder.appendingPathComponent("shared.lock")
+        try NativeLimitMachineLock.withLock(at: path) { first in
+            try first.validate()
+            XCTAssertThrowsError(try NativeLimitMachineLock.withLock(at: path) { _ in }) { error in
+                XCTAssertEqual(error as? NativeLimitResult, .busy)
+            }
+            try FileManager.default.removeItem(at: path)
+            try NativeLimitMachineLock.withLock(at: path) { replacement in
+                try replacement.validate()
+                XCTAssertThrowsError(try first.validate())
+            }
+        }
+        try NativeLimitMachineLock.withLock(at: path) { try $0.validate() }
+    }
+
+    func testConsoleAuthorityRequiresTheNonRootForegroundUID() {
+        XCTAssertTrue(NativeLimitIdentity.matchesConsole(real: 501, effective: 501, console: 501))
+        XCTAssertFalse(NativeLimitIdentity.matchesConsole(real: 501, effective: 501, console: 502))
+        XCTAssertFalse(NativeLimitIdentity.matchesConsole(real: 501, effective: 501, console: nil))
+        XCTAssertFalse(NativeLimitIdentity.matchesConsole(real: 501, effective: 502, console: 502))
+        XCTAssertFalse(NativeLimitIdentity.matchesConsole(real: 0, effective: 0, console: 0))
     }
 
     private func corroborated(_ limit: Int, _ pmset: MCLPMSet, raw: UInt64 = 1) -> Int? {

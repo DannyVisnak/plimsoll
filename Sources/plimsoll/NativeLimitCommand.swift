@@ -26,19 +26,21 @@ struct NativeLimitStatus: Codable {
     let settableLimits: [Int]
     let originalLimit: Int?
     let ownedLimit: Int?
+    let revision: UUID?
     let currentLimit: Int?
     let hasRecoveryRecord: Bool
     let canRestore: Bool
     let conflictingApps: [String]?
 
-    init(_ state: State, current: Int? = nil, record: NativeLimitRecord? = nil,
+    init(_ state: State, current: Int? = nil, snapshot: NativeLimitJournal.Snapshot? = nil,
          mayHaveRecord: Bool = false, canRestore: Bool = false, conflictingApps: [String]? = nil) {
         self.state = state
         settableLimits = state == .ready ? NativeLimitPolicy.limits : []
-        originalLimit = record?.original
-        ownedLimit = record?.owned
+        originalLimit = snapshot?.record.original
+        ownedLimit = snapshot?.record.owned
+        revision = snapshot?.revision
         currentLimit = current
-        hasRecoveryRecord = record != nil || mayHaveRecord
+        hasRecoveryRecord = snapshot != nil || mayHaveRecord
         self.canRestore = canRestore
         self.conflictingApps = conflictingApps
     }
@@ -49,6 +51,7 @@ struct NativeLimitStatus: Codable {
             "settableLimits": .array(settableLimits.map { .integer(Int64($0)) }),
             "originalLimit": originalLimit.map { .integer(Int64($0)) } ?? .null,
             "ownedLimit": ownedLimit.map { .integer(Int64($0)) } ?? .null,
+            "revision": revision.map { .string($0.uuidString) } ?? .null,
             "currentLimit": currentLimit.map { .integer(Int64($0)) } ?? .null,
             "hasRecoveryRecord": .bool(hasRecoveryRecord),
             "canRestore": .bool(canRestore)
@@ -114,13 +117,14 @@ enum NativeLimitCommand {
     private static let workerFlag = "--native-limit-worker"
 
     private enum Request {
-        case status, set(Int), restore
+        case status, set(Int), restore(UUID?)
 
         var arguments: [String] {
             switch self {
             case .status: return [NativeLimitCommand.workerFlag, "status"]
             case .set(let target): return [NativeLimitCommand.workerFlag, "set", String(target)]
-            case .restore: return [NativeLimitCommand.workerFlag, "restore"]
+            case .restore(let revision):
+                return [NativeLimitCommand.workerFlag, "restore"] + (revision.map { [$0.uuidString] } ?? [])
             }
         }
     }
@@ -134,8 +138,8 @@ enum NativeLimitCommand {
         return runChild(.set(target), as: NativeLimitResponse.self) ?? NativeLimitResponse(.notConfirmed)
     }
 
-    static func restore() -> NativeLimitResponse {
-        runChild(.restore, as: NativeLimitResponse.self) ?? NativeLimitResponse(.notConfirmed)
+    static func restore(revision: UUID?) -> NativeLimitResponse {
+        runChild(.restore(revision), as: NativeLimitResponse.self) ?? NativeLimitResponse(.notConfirmed)
     }
 
     static func runWorkerIfRequested(_ arguments: [String]) throws -> Bool {
@@ -144,7 +148,10 @@ enum NativeLimitCommand {
         case ["status"]:
             try output(statusInWorker())
         case ["restore"]:
-            try output(mutateInWorker(.restore))
+            try output(mutateInWorker(.restore(nil)))
+        case let options where options.count == 2 && options[0] == "restore":
+            guard let revision = UUID(uuidString: options[1]) else { throw ProbeOptions.ArgumentError.invalid }
+            try output(mutateInWorker(.restore(revision)))
         case let options where options.count == 2 && options[0] == "set":
             guard let target = Int(options[1]), NativeLimitPolicy.limits.contains(target) else {
                 throw ProbeOptions.ArgumentError.invalid
@@ -168,12 +175,13 @@ enum NativeLimitCommand {
         guard geteuid() != 0 else { return NativeLimitStatus(.unsupported) }
         do {
             let directory = NativeLimitJournal.directory
-            let existing = try NativeLimitJournal(at: directory, create: false)
-            if let snapshot = try existing.flatMap(statusWithLock) { return snapshot }
+            let binding = NativeLimitIdentity.machineBinding
+            let existing = try NativeLimitJournal(at: directory, create: false, machineBinding: binding)
+            if let snapshot = try existing.flatMap({ try statusWithLock($0, binding: binding) }) { return snapshot }
 
-            let snapshot = status(for: nil)
-            let refreshed = try NativeLimitJournal(at: directory, create: false)
-            return try refreshed.flatMap(statusWithLock) ?? snapshot
+            let snapshot = status(for: nil, binding: binding)
+            let refreshed = try NativeLimitJournal(at: directory, create: false, machineBinding: binding)
+            return try refreshed.flatMap { try statusWithLock($0, binding: binding) } ?? snapshot
         } catch NativeLimitJournal.Failure.busy {
             return NativeLimitStatus(.busy, mayHaveRecord: true)
         } catch {
@@ -181,84 +189,86 @@ enum NativeLimitCommand {
         }
     }
 
-    private static func statusWithLock(_ journal: NativeLimitJournal) throws -> NativeLimitStatus? {
+    private static func statusWithLock(_ journal: NativeLimitJournal, binding: String?) throws -> NativeLimitStatus? {
         do {
-            return try journal.withLock(create: false) { status(for: try journal.read()) }
+            return try journal.withLock(create: false) { status(for: try journal.read(), binding: binding) }
         } catch NativeLimitJournal.Failure.missingLock {
             guard try journal.read() == nil else { throw NativeLimitJournal.Failure.invalidRecord }
             return nil
         }
     }
 
-    private static func status(for record: NativeLimitRecord?) -> NativeLimitStatus {
-        guard NativeLimitControl.supportedHost else { return NativeLimitStatus(.unsupported, record: record) }
+    private static func status(for snapshot: NativeLimitJournal.Snapshot?, binding: String?) -> NativeLimitStatus {
+        guard NativeLimitControl.supportedHost else { return NativeLimitStatus(.unsupported, snapshot: snapshot) }
+        guard binding != nil, NativeLimitIdentity.isActiveConsoleUser else {
+            return NativeLimitStatus(.unavailable, snapshot: snapshot)
+        }
+        let record = snapshot?.record
         guard let control = try? NativeLimitControl(), let current = try? control.currentLimit() else {
-            return NativeLimitStatus(.unavailable, record: record)
+            return NativeLimitStatus(.unavailable, snapshot: snapshot)
         }
         let restorePlan = NativeLimitPolicy.planRestore(current: current, record: record)
         if restorePlan == .clear {
-            return NativeLimitStatus(.recoveryRequired, current: current, record: record, canRestore: true)
+            return NativeLimitStatus(.recoveryRequired, current: current, snapshot: snapshot, canRestore: true)
         }
         if restorePlan == .refuse(.externalChange) {
-            return NativeLimitStatus(.externalChange, current: current, record: record)
+            return NativeLimitStatus(.externalChange, current: current, snapshot: snapshot)
         }
         guard NativeLimitControl.externalPower else {
-            return NativeLimitStatus(.unplugged, current: current, record: record)
+            return NativeLimitStatus(.unplugged, current: current, snapshot: snapshot)
         }
         guard let conflicts = CapabilityProbe.runningChargeTools() else {
-            return NativeLimitStatus(.unavailable, current: current, record: record)
+            return NativeLimitStatus(.unavailable, current: current, snapshot: snapshot)
         }
         guard conflicts.isEmpty else {
-            return NativeLimitStatus(.conflict, current: current, record: record, conflictingApps: conflicts)
+            return NativeLimitStatus(.conflict, current: current, snapshot: snapshot, conflictingApps: conflicts)
         }
         let canRestore = record.map { restorePlan == .write($0.original) } ?? false
         if record?.pending != nil {
-            return NativeLimitStatus(.recoveryRequired, current: current, record: record, canRestore: canRestore)
+            return NativeLimitStatus(.recoveryRequired, current: current, snapshot: snapshot, canRestore: canRestore)
         }
         let state: NativeLimitStatus.State = NativeLimitPolicy.limits.contains(current) ? .ready : .unavailable
-        return NativeLimitStatus(state, current: current, record: record, canRestore: canRestore)
+        return NativeLimitStatus(state, current: current, snapshot: snapshot, canRestore: canRestore)
     }
 
     private static func mutateInWorker(_ request: Request) -> NativeLimitResponse {
         guard geteuid() != 0 else { return NativeLimitResponse(.unsupported) }
+        let create: Bool
+        let expected: UUID?
+        switch request {
+        case .set:
+            guard NativeLimitControl.supportedHost else { return NativeLimitResponse(.unsupported) }
+            guard NativeLimitControl.externalPower else { return NativeLimitResponse(.unplugged) }
+            expected = nil
+            create = true
+        case .restore(let revision):
+            expected = revision
+            create = false
+        case .status:
+            return NativeLimitResponse(.unavailable)
+        }
+
+        let directory = NativeLimitJournal.directory
+        let binding = NativeLimitIdentity.machineBinding
+        let noRecord = NativeLimitResponse(expected == nil ? .noRecord : .revisionMismatch)
         do {
-            let create: Bool
-            if case .set = request {
-                guard NativeLimitControl.supportedHost else { return NativeLimitResponse(.unsupported) }
-                guard NativeLimitControl.externalPower else { return NativeLimitResponse(.unplugged) }
-                create = true
-            } else {
-                create = false
+            if !create, try NativeLimitJournal(at: directory, create: false, machineBinding: binding) == nil {
+                return noRecord
             }
-            guard let journal = try NativeLimitJournal(at: NativeLimitJournal.directory, create: create) else {
-                return NativeLimitResponse(.noRecord)
-            }
-            return try journal.withLock(create: create) {
-                let record = try journal.read()
-                if case .restore = request, record == nil { return NativeLimitResponse(.noRecord) }
-                let control = try NativeLimitControl()
-                guard let current = try control.currentLimit() else { return NativeLimitResponse(.unavailable) }
-                switch request {
-                case .set(let target):
-                    switch NativeLimitPolicy.planSet(target, current: current, record: record) {
-                    case .refuse(let reason): return NativeLimitResponse(reason, current)
-                    case .unchanged: return NativeLimitResponse(.unchanged, current)
-                    case .write(let pending):
-                        return try performWrite(pending, replacing: record, current: current,
-                                                control: control, journal: journal, success: .applied)
+            guard NativeLimitIdentity.isActiveConsoleUser else { return NativeLimitResponse(.unavailable) }
+            guard binding != nil else { return NativeLimitResponse(create ? .unavailable : .recoveryRequired) }
+            return try NativeLimitMachineLock.withLock { machineLock in
+                try requireMutationAuthority(machineLock)
+                guard let journal = try NativeLimitJournal(at: directory, create: create, machineBinding: binding) else {
+                    return noRecord
+                }
+                return try journal.withLock(create: create) {
+                    let snapshot = try journal.read()
+                    guard NativeLimitJournal.matches(expected, stored: snapshot) else {
+                        return NativeLimitResponse(.revisionMismatch)
                     }
-                case .restore:
-                    switch NativeLimitPolicy.planRestore(current: current, record: record) {
-                    case .refuse(let reason): return NativeLimitResponse(reason, current)
-                    case .clear:
-                        try journal.clear()
-                        return NativeLimitResponse(.restored, current)
-                    case .write(let target):
-                        let pending = NativeLimitRecord(original: target, owned: current, pending: target)
-                        return try performWrite(pending, replacing: record, current: current,
-                                                control: control, journal: journal, success: .restored)
-                    }
-                case .status: return NativeLimitResponse(.unavailable)
+                    if !create && snapshot == nil { return noRecord }
+                    return try mutate(request, record: snapshot?.record, journal: journal, machineLock: machineLock)
                 }
             }
         } catch let reason as NativeLimitResult {
@@ -266,9 +276,9 @@ enum NativeLimitCommand {
         } catch NativeLimitJournal.Failure.busy {
             return NativeLimitResponse(.busy)
         } catch NativeLimitJournal.Failure.missingLock {
-            if let journal = try? NativeLimitJournal(at: NativeLimitJournal.directory, create: false),
+            if let journal = try? NativeLimitJournal(at: directory, create: false, machineBinding: binding),
                (try? journal.read() == nil) == true {
-                return NativeLimitResponse(.noRecord)
+                return noRecord
             }
             return NativeLimitResponse(.recoveryRequired)
         } catch is NativeLimitJournal.Failure {
@@ -278,21 +288,62 @@ enum NativeLimitCommand {
         }
     }
 
+    private static func mutate(_ request: Request, record: NativeLimitRecord?, journal: NativeLimitJournal,
+                               machineLock: NativeLimitMachineLock) throws -> NativeLimitResponse {
+        try requireMutationAuthority(machineLock)
+        let control = try NativeLimitControl()
+        guard let current = try control.currentLimit() else { return NativeLimitResponse(.unavailable) }
+        switch request {
+        case .set(let target):
+            switch NativeLimitPolicy.planSet(target, current: current, record: record) {
+            case .refuse(let reason): return NativeLimitResponse(reason, current)
+            case .unchanged: return NativeLimitResponse(.unchanged, current)
+            case .write(let pending):
+                return try performWrite(pending, replacing: record, current: current, control: control,
+                                        journal: journal, machineLock: machineLock, success: .applied)
+            }
+        case .restore:
+            switch NativeLimitPolicy.planRestore(current: current, record: record) {
+            case .refuse(let reason): return NativeLimitResponse(reason, current)
+            case .clear:
+                try requireMutationAuthority(machineLock)
+                try journal.clear()
+                return NativeLimitResponse(.restored, current)
+            case .write(let target):
+                let pending = NativeLimitRecord(original: target, owned: current, pending: target)
+                return try performWrite(pending, replacing: record, current: current, control: control,
+                                        journal: journal, machineLock: machineLock, success: .restored)
+            }
+        case .status: return NativeLimitResponse(.unavailable)
+        }
+    }
+
+    private static func requireMutationAuthority(_ machineLock: NativeLimitMachineLock) throws {
+        try machineLock.validate()
+        guard NativeLimitIdentity.isActiveConsoleUser else { throw NativeLimitResult.unavailable }
+    }
+
     private static func performWrite(_ pending: NativeLimitRecord, replacing previous: NativeLimitRecord?,
                                      current: Int, control: NativeLimitControl, journal: NativeLimitJournal,
-                                     success: NativeLimitResult) throws -> NativeLimitResponse {
+                                     machineLock: NativeLimitMachineLock, success: NativeLimitResult) throws
+        -> NativeLimitResponse {
         guard let target = pending.pending, let conflicts = CapabilityProbe.runningChargeTools() else {
             return NativeLimitResponse(.unavailable, current)
         }
         guard conflicts.isEmpty else { return NativeLimitResponse(.conflict, current) }
+        try requireMutationAuthority(machineLock)
         try journal.save(pending)
 
+        let running = CapabilityProbe.runningChargeTools()
         let before = try control.currentLimit()
         let pluggedIn = NativeLimitControl.externalPower
-        guard before == current, pluggedIn else {
+        try requireMutationAuthority(machineLock)
+        guard before == current, pluggedIn, running?.isEmpty == true else {
             if let previous = previous { try journal.save(previous) } else { try journal.clear() }
             if let before = before, before != current { return NativeLimitResponse(.externalChange, before) }
-            return NativeLimitResponse(pluggedIn ? .unavailable : .unplugged, before)
+            if !pluggedIn { return NativeLimitResponse(.unplugged, before) }
+            if let running = running, !running.isEmpty { return NativeLimitResponse(.conflict, before) }
+            return NativeLimitResponse(.unavailable, before)
         }
 
         let succeeded: Bool

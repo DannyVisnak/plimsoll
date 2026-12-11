@@ -142,8 +142,8 @@ do {
         ))
     case .set(let target, let json):
         exit(try emit(NativeLimitCommand.set(target), json: json))
-    case .restore(let json), .uninstall(let json):
-        exit(try emit(NativeLimitCommand.restore(), json: json))
+    case .restore(let json, let revision), .uninstall(let json, let revision):
+        exit(try emit(NativeLimitCommand.restore(revision: revision), json: json))
     case .watch(let interval, let logPath, let notify, let once):
         do {
             try WatchCommand.run(interval: interval, logPath: logPath, notify: notify, once: once)

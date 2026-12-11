@@ -1,3 +1,5 @@
+import Foundation
+
 let executableName = "plimsoll"
 
 enum ProbeOptions: Equatable {
@@ -9,8 +11,8 @@ enum ProbeOptions: Equatable {
     case status(json: Bool)
     case watch(interval: Int, logPath: String?, notify: Bool, once: Bool)
     case set(percent: Int, json: Bool)
-    case restore(json: Bool)
-    case uninstall(json: Bool)
+    case restore(json: Bool, revision: UUID?)
+    case uninstall(json: Bool, revision: UUID?)
     case help
     case setHelp
     case restoreHelp
@@ -35,12 +37,8 @@ enum ProbeOptions: Equatable {
             self = .setHelp
         case ["restore", "--help"], ["restore", "-h"], ["help", "restore"]:
             self = .restoreHelp
-        case ["restore"], ["restore", "--json"]:
-            self = .restore(json: arguments.count == 2)
         case ["uninstall", "--help"], ["uninstall", "-h"], ["help", "uninstall"]:
             self = .uninstallHelp
-        case ["uninstall"], ["uninstall", "--json"]:
-            self = .uninstall(json: arguments.count == 2)
         case ["--version"]:
             self = .version
         case ["status"]:
@@ -56,6 +54,10 @@ enum ProbeOptions: Equatable {
                     throw ArgumentError.invalid
                 }
                 self = .set(percent: percent, json: arguments.count == 3)
+            case "restore", "uninstall":
+                let (json, revision) = try Self.parseRestore(arguments)
+                self = command == "restore" ? .restore(json: json, revision: revision) :
+                    .uninstall(json: json, revision: revision)
             case "full":
                 self = .unavailable(command)
             case "doctor":
@@ -66,6 +68,28 @@ enum ProbeOptions: Equatable {
                 throw ArgumentError.invalid
             }
         }
+    }
+
+    private static func parseRestore(_ arguments: [String]) throws -> (Bool, UUID?) {
+        var json = false
+        var revision: UUID?
+        var index = 1
+        while index < arguments.count {
+            switch arguments[index] {
+            case "--json" where !json:
+                json = true
+            case "--if-revision" where revision == nil:
+                index += 1
+                guard index < arguments.count, let value = UUID(uuidString: arguments[index]) else {
+                    throw ArgumentError.invalid
+                }
+                revision = value
+            default:
+                throw ArgumentError.invalid
+            }
+            index += 1
+        }
+        return (json, revision)
     }
 
     private static func parseDoctor(_ arguments: [String]) throws -> ProbeOptions {

@@ -5,8 +5,8 @@ public protocol PlimsollClient: Sendable {
     func statusText() async throws -> String
     func doctorText() async throws -> String
     func setLimit(_ percent: Int) async throws -> AppCommandResult
-    func restore() async throws -> AppCommandResult
-    func uninstall() async throws -> AppCommandResult
+    func restore(revision: UUID) async throws -> AppCommandResult
+    func uninstall(revision: UUID) async throws -> AppCommandResult
 }
 
 public struct BundledPlimsoll: PlimsollClient {
@@ -40,13 +40,13 @@ public struct BundledPlimsoll: PlimsollClient {
         return try JSONDecoder().decode(AppCommandResult.self, from: data)
     }
 
-    public func restore() async throws -> AppCommandResult {
-        let data = try await run(["restore", "--json"], decodeErrorOutput: true)
+    public func restore(revision: UUID) async throws -> AppCommandResult {
+        let data = try await run(["restore", "--if-revision", revision.uuidString, "--json"], decodeErrorOutput: true)
         return try JSONDecoder().decode(AppCommandResult.self, from: data)
     }
 
-    public func uninstall() async throws -> AppCommandResult {
-        let data = try await run(["uninstall", "--json"], decodeErrorOutput: true)
+    public func uninstall(revision: UUID) async throws -> AppCommandResult {
+        let data = try await run(["uninstall", "--if-revision", revision.uuidString, "--json"], decodeErrorOutput: true)
         return try JSONDecoder().decode(AppCommandResult.self, from: data)
     }
 
