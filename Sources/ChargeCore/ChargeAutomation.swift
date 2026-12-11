@@ -17,7 +17,8 @@ public enum ChargeAutomation {
         public let chargeInhibit: Bool
         public let topUpBaselines: Set<Int>
 
-        /// These contracts require an independently expiring lease and ownership-aware readback.
+        /// These contracts require ownership-aware readback and independent expiry.
+        /// A delayed command must be refused once its lease deadline is reached.
         public init(temporaryTopUp: Bool = false, chargeInhibit: Bool = false, topUpBaselines: Set<Int> = []) {
             self.temporaryTopUp = temporaryTopUp
             self.chargeInhibit = chargeInhibit
@@ -92,6 +93,7 @@ public enum ChargeAutomation {
         case commandConfirmed(Command.ID)
         case commandDeclined(Command.ID)
         case commandUncertain(Command.ID)
+        case expiredLeaseCleared(Command.ID)
         case topUpEnding(EndReason)
         case topUpFinished(EndReason)
         case departureMissed(DepartureSchedule.Occurrence)
@@ -288,10 +290,13 @@ public enum ChargeAutomation {
             return evaluation.transition
         }
         guard case .observed(let observation) = outcome, let battery = freshBattery(observation, now: now),
-              battery.timestamp >= command.issuedAt, command.matches(observation) else {
-            evaluation.state.outcomeUncertain = true
-            evaluation.events.append(.commandUncertain(command.id))
-            return evaluation.transition
+              battery.timestamp >= command.issuedAt else {
+            return evaluation.markUncertain(command.id)
+        }
+        let isExpiredAndInactive = command.leaseExpiredAndInactive(observation, sampledAt: battery.timestamp)
+            && (state.observedTime.map { battery.timestamp >= $0 } ?? true)
+        guard isExpiredAndInactive || command.matches(observation) else {
+            return evaluation.markUncertain(command.id)
         }
 
         evaluation.state.pending = nil
@@ -299,6 +304,12 @@ public enum ChargeAutomation {
         evaluation.state.replyDeadline = nil
         evaluation.state.retryNotBefore = nil
         evaluation.state.stopAfterStart = nil
+        if isExpiredAndInactive {
+            if case .holdCharging = command.action { evaluation.state.hold = nil }
+            evaluation.state.observedTime = battery.timestamp
+            evaluation.events.append(.expiredLeaseCleared(command.id))
+            return evaluation.transition
+        }
         evaluation.events.append(.commandConfirmed(command.id))
         switch command.action {
         case .startTopUp(let baseline, let expiresAt):
@@ -323,6 +334,17 @@ public enum ChargeAutomation {
 }
 
 private extension ChargeAutomation.Command {
+    func leaseExpiredAndInactive(_ observation: ChargeAutomation.Observation, sampledAt: Date) -> Bool {
+        switch action {
+        case .startTopUp(let baseline, let expiry):
+            return sampledAt >= expiry && observation.topUp == .inactive(configuredLimit: baseline)
+        case .holdCharging(let expiry, _):
+            return sampledAt >= expiry && observation.inhibit == .released
+        case .endTopUp, .releaseCharging:
+            return false
+        }
+    }
+
     func matches(_ observation: ChargeAutomation.Observation) -> Bool {
         switch action {
         case .startTopUp(let baseline, _): return observation.topUp == .active(configuredLimit: baseline, owner: id)
@@ -343,6 +365,12 @@ private extension ChargeAutomation {
 
         mutating func refuse(_ reason: Refusal) -> Transition {
             events.append(.refused(reason))
+            return transition
+        }
+
+        mutating func markUncertain(_ id: Command.ID) -> Transition {
+            state.outcomeUncertain = true
+            events.append(.commandUncertain(id))
             return transition
         }
 

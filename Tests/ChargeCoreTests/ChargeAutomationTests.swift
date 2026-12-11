@@ -109,6 +109,56 @@ final class ChargeAutomationTests: XCTestCase {
         XCTAssertEqual(ending.command?.action, .endTopUp(baseline: 80, owner: command.id))
     }
 
+    func testExpiredUnconfirmedTopUpNeedsFreshReadbackOfOriginalLimit() throws {
+        let planned = evaluate(.init(), request: .startTopUp,
+                               observation: observation(80, topUp: .inactive(configuredLimit: 80)))
+        let command = try XCTUnwrap(planned.command)
+        let pending = Automation.resolve(state: planned.state, commandID: command.id, outcome: .unknown, now: now)
+        let restarted = try roundTrip(pending.state)
+        let expiryOffset: TimeInterval = 6 * 3600
+        let expiry = now.addingTimeInterval(expiryOffset)
+        for sample in [
+            observation(80, age: -expiryOffset + 1, topUp: .inactive(configuredLimit: 80)),
+            observation(80, age: -expiryOffset, topUp: .inactive(configuredLimit: 85)),
+            observation(80, age: -expiryOffset, topUp: .unknown),
+        ] {
+            let unresolved = Automation.resolve(state: restarted, commandID: command.id, outcome: .observed(sample), now: expiry)
+            XCTAssertTrue(unresolved.state.requiresRecovery)
+            XCTAssertNil(unresolved.command)
+        }
+        let restored = observation(80, age: -expiryOffset, topUp: .inactive(configuredLimit: 80))
+        let finished = Automation.resolve(state: restarted, commandID: command.id, outcome: .observed(restored), now: expiry)
+        XCTAssertFalse(finished.state.requiresRecovery)
+        XCTAssertEqual(finished.events, [.expiredLeaseCleared(command.id)])
+        XCTAssertNil(finished.command)
+    }
+
+    func testExpiredUnconfirmedInhibitRenewalClearsOldOwnershipOnlyWhenReadbackIsReleased() throws {
+        let configuration = Automation.Configuration(policy: ChargePolicy(upperLimit: 80, lowerLimit: 75))
+        let start = evaluate(.init(), configuration: configuration, observation: observation(82, inhibit: .released))
+        let first = try XCTUnwrap(start.command)
+        let owned = Automation.InhibitReadback.held(owner: first.id)
+        let active = Automation.resolve(state: start.state, commandID: first.id,
+                                        outcome: .observed(observation(82, inhibit: owned)), now: now)
+        let renewal = Automation.evaluate(state: active.state, configuration: configuration, capabilities: capabilities,
+                                          observation: observation(82, age: -90, inhibit: owned),
+                                          now: now.addingTimeInterval(90))
+        let command = try XCTUnwrap(renewal.command)
+        let expiryOffset: TimeInterval = 210
+        let expiry = now.addingTimeInterval(expiryOffset)
+        let foreign = observation(82, age: -expiryOffset, inhibit: .held(owner: nil))
+        let blocked = Automation.resolve(state: renewal.state, commandID: command.id, outcome: .observed(foreign), now: expiry)
+        XCTAssertTrue(blocked.state.requiresRecovery)
+        XCTAssertNil(blocked.command)
+
+        let released = observation(82, age: -expiryOffset, inhibit: .released)
+        let cleared = Automation.resolve(state: try roundTrip(blocked.state), commandID: command.id,
+                                         outcome: .observed(released), now: expiry)
+        XCTAssertFalse(cleared.state.requiresRecovery)
+        XCTAssertEqual(cleared.events, [.expiredLeaseCleared(command.id)])
+        XCTAssertNil(cleared.command)
+    }
+
     func testExpiredTopUpEndsEvenBeforeTheBatteryIsFull() throws {
         let planned = evaluate(.init(), request: .startTopUp,
                                observation: observation(80, topUp: .inactive(configuredLimit: 80)))

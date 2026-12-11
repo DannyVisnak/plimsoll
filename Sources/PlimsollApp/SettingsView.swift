@@ -244,6 +244,7 @@ struct SettingsView: View {
         case .commandConfirmed: Text("Change confirmed by macOS")
         case .commandDeclined: Text("Not applied and nothing changed")
         case .commandUncertain: Text("Outcome could not be confirmed")
+        case .expiredLeaseCleared: Text("Unconfirmed charging change expired, not in effect now")
         case .topUpEnding: Text("Top-up ending and limit not restored yet")
         case .topUpFinished: Text("Top-up done and saved limit verified")
         case .departureMissed: Text("Departure goal was not met")

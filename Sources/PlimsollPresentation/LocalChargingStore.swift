@@ -45,7 +45,7 @@ public struct AutomationJournalEntry: Codable, Equatable {
 
 public struct ChargingHistoryRow: Equatable, Sendable {
     public enum Automation: Equatable, Sendable {
-        case refused, commandConfirmed, commandDeclined, commandUncertain
+        case refused, commandConfirmed, commandDeclined, commandUncertain, expiredLeaseCleared
         case topUpEnding, topUpFinished, departureMissed, departureSatisfied
 
         fileprivate init?(_ event: ChargeAutomation.Event) {
@@ -55,6 +55,7 @@ public struct ChargingHistoryRow: Equatable, Sendable {
             case .commandConfirmed: self = .commandConfirmed
             case .commandDeclined: self = .commandDeclined
             case .commandUncertain: self = .commandUncertain
+            case .expiredLeaseCleared: self = .expiredLeaseCleared
             case .topUpEnding: self = .topUpEnding
             case .topUpFinished: self = .topUpFinished
             case .departureMissed: self = .departureMissed
@@ -139,6 +140,7 @@ public actor LocalChargingStore {
             case .commandConfirmed: kind = "commandConfirmed"
             case .commandDeclined: kind = "commandDeclined"
             case .commandUncertain: kind = "commandUncertain"
+            case .expiredLeaseCleared: kind = "expiredLeaseCleared"
             case .topUpEnding(let value):
                 kind = "topUpEnding"
                 reason = value.rawValue
