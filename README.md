@@ -53,7 +53,9 @@ No command needs `sudo`.
 
 ## Restoring settings
 
-`restore` puts back the previous values, but only for changes Plimsoll made. To recover manually, open **System Settings → Battery → Charging**.
+Restore only reverses a change that Plimsoll saved for this device. Before it puts back the previous value, it checks that the saved change belongs to this device and that the current setting still matches it. If the setting is different or unknown, restore refuses. These checks only read back the value. If another tool has since chosen the same percentage, Plimsoll can't tell the two apart.
+
+To recover manually, open **System Settings → Battery → Charging**.
 
 ## Reporting problems
 
