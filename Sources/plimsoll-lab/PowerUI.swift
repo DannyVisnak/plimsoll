@@ -1,4 +1,5 @@
 import ChargeLab
+import ChargeHardware
 import CoreFoundation
 import Darwin
 import Foundation
@@ -84,6 +85,25 @@ struct PowerUI {
             )
         }
         return PowerUIGetters(supported: try require(.isSupported), enabled: enabled, limit: try require(.getLimit))
+    }
+
+    func transactionGetters() throws -> PowerUIGetters {
+        do {
+            return try getters()
+        } catch {
+            let signatureError = error
+            let diagnosticGetters: PowerUIGetters
+            do {
+                diagnosticGetters = try readOnlyDiagnosticGetters()
+            } catch {
+                throw signatureError
+            }
+            guard diagnosticGetters.enabled.signature == "Q@:^@",
+                  ObservedUnsignedMCLHost.matchesCurrentHost() else {
+                throw signatureError
+            }
+            return diagnosticGetters
+        }
     }
 
     func require(_ selector: MCLSelector) throws -> CheckedPowerUIMethod {
@@ -198,6 +218,16 @@ struct PowerUI {
             cursor = class_getSuperclass(current)
         }
         return false
+    }
+}
+
+private enum ObservedUnsignedMCLHost {
+    static func matchesCurrentHost() -> Bool {
+        let machine = ProbeEnvironment.machine(profile: [:])
+        return machine.modelIdentifier == "Mac16,13"
+            && machine.macOSVersion == "27.0"
+            && machine.macOSBuild == "26A428"
+            && machine.isVirtualMachine == false
     }
 }
 

@@ -46,8 +46,31 @@ public struct MCLState: Codable, Equatable {
     public func matchesLimit(_ percent: Int) -> Bool {
         guard supported, LabCommand.limitPercent.contains(percent), limit == percent else { return false }
         if percent == 100 {
-            return pmset == .noLimit || pmset == .entries([100])
+            return pmset == .noLimit || activeLimitsMatch(100)
         }
-        return enabled && pmset == .entries([percent])
+        return enabled && activeLimitsMatch(percent)
+    }
+
+    public static func enabledFromObservedRaw(
+        _ rawValue: UInt64, supported: Bool, limit: Int?, pmset: MCLPMSet
+    ) -> Bool? {
+        guard supported, let limit = limit else { return nil }
+        switch rawValue {
+        case 1 where (80...99).contains(limit):
+            return activeLimits(pmset, match: limit) ? true : nil
+        case 3 where limit == 100:
+            return pmset == .noLimit ? false : nil
+        default:
+            return nil
+        }
+    }
+
+    private func activeLimitsMatch(_ expected: Int) -> Bool {
+        Self.activeLimits(pmset, match: expected)
+    }
+
+    private static func activeLimits(_ pmset: MCLPMSet, match expected: Int) -> Bool {
+        guard case .entries(let values) = pmset, !values.isEmpty else { return false }
+        return values.allSatisfy { $0 == expected }
     }
 }

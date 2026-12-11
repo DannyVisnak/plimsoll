@@ -114,6 +114,34 @@ final class LabTests: XCTestCase {
         XCTAssertFalse(nativeState(enabled: false, limit: 80, pmset: .entries([80])).isRecoverable)
     }
 
+    func testObservedUnsignedPowerUIStatesRequireCorroboratingLimitAndPMSetEvidence() {
+        XCTAssertEqual(MCLState.enabledFromObservedRaw(
+            1, supported: true, limit: 80, pmset: .entries([80, 80])
+        ), true)
+        XCTAssertEqual(MCLState.enabledFromObservedRaw(
+            1, supported: true, limit: 99, pmset: .entries([99, 99, 99])
+        ), true)
+        XCTAssertEqual(MCLState.enabledFromObservedRaw(
+            3, supported: true, limit: 100, pmset: .noLimit
+        ), false)
+
+        for (raw, supported, limit, pmset) in [
+            (UInt64(1), true, Optional(80), MCLPMSet.entries([80, 80, 81])),
+            (UInt64(1), true, Optional(80), MCLPMSet.entries([80, nil])),
+            (UInt64(1), true, Optional(80), MCLPMSet.entries([])),
+            (UInt64(1), true, Optional(80), MCLPMSet.entries([nil])),
+            (UInt64(1), false, Optional(80), MCLPMSet.entries([80])),
+            (UInt64(1), true, Optional(100), MCLPMSet.noLimit),
+            (UInt64(3), true, Optional(80), MCLPMSet.entries([80, 80])),
+            (UInt64(3), true, Optional(100), MCLPMSet.entries([100, 100])),
+            (UInt64(0), true, Optional(80), MCLPMSet.entries([80])),
+            (UInt64(2), true, Optional(80), MCLPMSet.entries([80])),
+            (UInt64(4), true, Optional(100), MCLPMSet.noLimit),
+        ] {
+            XCTAssertNil(MCLState.enabledFromObservedRaw(raw, supported: supported, limit: limit, pmset: pmset))
+        }
+    }
+
     func testNativeReadbackDistinguishesDisabledAndHundredPercentFallback() {
         let disabled = nativeState(enabled: false, limit: 85, pmset: .noLimit)
         let capped = nativeState(enabled: true, limit: 85, pmset: .entries([85]))
@@ -122,6 +150,7 @@ final class LabTests: XCTestCase {
         XCTAssertFalse(fallback.matchesDisabled)
         XCTAssertTrue(fallback.matchesLimit(100))
         XCTAssertTrue(capped.matchesLimit(85))
+        XCTAssertTrue(nativeState(enabled: true, limit: 85, pmset: .entries([85, 85])).matchesLimit(85))
         XCTAssertFalse(capped.matchesLimit(100))
         XCTAssertFalse(nativeState(enabled: false, limit: 85, pmset: .entries([85])).matchesLimit(85))
         XCTAssertFalse(nativeState(enabled: true, limit: 85, pmset: .entries([85, 90])).matchesLimit(85))

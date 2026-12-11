@@ -5,7 +5,7 @@ import Dispatch
 import Foundation
 import SystemConfiguration
 
-enum ProbeEnvironment {
+package enum ProbeEnvironment {
     static func hardwareProfile() -> [String: Any] {
         let output = ReadOnlyProcess.run("/usr/bin/system_profiler", ["SPHardwareDataType", "-json"])
         guard output.exitCode == 0,
@@ -17,7 +17,7 @@ enum ProbeEnvironment {
         return hardware.first ?? [:]
     }
 
-    static func machine(profile: [String: Any]) -> MachineInfo {
+    package static func machine(profile: [String: Any]) -> MachineInfo {
         // VERIFY-ON-MAC: Confirm the sysctl names and profiler field names on macOS 14+ and in CI VMs.
         let version = ProcessInfo.processInfo.operatingSystemVersion
         let fallbackVersion = "\(version.majorVersion).\(version.minorVersion).\(version.patchVersion)"

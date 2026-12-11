@@ -30,6 +30,7 @@ private struct MCLReport: Codable {
 
     let state: MCLState
     let pmsetEntries: [Entry]
+    let enabledRawUInt64: UInt64?
 
     var summary: String {
         let status: String
@@ -38,7 +39,8 @@ private struct MCLReport: Codable {
         case .entries: status = "entries"
         case .unreadable: status = "unreadable"
         }
-        return "supported=\(state.supported) enabled=\(state.enabled) limit=\(display(state.limit)) "
+        let raw = enabledRawUInt64.map { " enabledRawUInt64=\($0)" } ?? ""
+        return "supported=\(state.supported) enabled=\(state.enabled)\(raw) limit=\(display(state.limit)) "
             + "pmset=\(status) pmsetEffectiveLimit=\(display(state.pmset.effectiveLimit))"
     }
 
@@ -59,12 +61,30 @@ private struct MCLReport: Codable {
 
     static func read(client: PowerUIClient, getters: PowerUIGetters) throws -> MCLReport {
         let supported = try client.isSupported(getters.supported)
-        let enabled = try client.isEnabled(getters.enabled)
-        let limit = try client.limit(getters.limit)
-        let evidence = pmsetEvidence()
+        let enabled: Bool
+        let enabledRawUInt64: UInt64?
+        let limit: Int?
+        let evidence: (state: MCLPMSet, entries: [Entry])
+        if getters.enabled.signature == "Q@:^@" {
+            let raw = try client.enabledRawUInt64(getters.enabled)
+            limit = try client.limit(getters.limit)
+            evidence = pmsetEvidence()
+            guard let interpreted = MCLState.enabledFromObservedRaw(
+                raw, supported: supported, limit: limit, pmset: evidence.state
+            ) else {
+                throw LabFailure("The PowerUI and pmset readings do not establish a safely restorable state.")
+            }
+            enabled = interpreted
+            enabledRawUInt64 = raw
+        } else {
+            enabled = try client.isEnabled(getters.enabled)
+            limit = try client.limit(getters.limit)
+            evidence = pmsetEvidence()
+            enabledRawUInt64 = nil
+        }
         return MCLReport(
             state: MCLState(supported: supported, enabled: enabled, limit: limit, pmset: evidence.state),
-            pmsetEntries: evidence.entries
+            pmsetEntries: evidence.entries, enabledRawUInt64: enabledRawUInt64
         )
     }
 }
@@ -290,13 +310,13 @@ enum MCLCommands {
                     try show(MCLReadResult.report(report), json: true) { report.text }
                 }
             case .prepareSet:
-                let getters = try powerUI.getters()
+                let getters = try powerUI.transactionGetters()
                 _ = try powerUI.require(.setLimit)
                 let client = try powerUI.makeClient()
                 let report = try MCLReport.read(client: client, getters: getters)
                 try show(report, json: true) { report.text }
             case .applySet, .restore:
-                let getters = try powerUI.getters()
+                let getters = try powerUI.transactionGetters()
                 guard let directory = stateDirectory else {
                     throw LabFailure("The PowerUI worker requires the parent transaction lock.")
                 }
