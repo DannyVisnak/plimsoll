@@ -173,15 +173,22 @@ final class ChargeAutomationTests: XCTestCase {
         let command = try XCTUnwrap(planned.command)
         XCTAssertEqual(command.action, .startTopUp(baseline: 80, expiresAt: departure))
         let declined = Automation.resolve(state: planned.state, commandID: command.id, outcome: .declined, now: now)
-        let restarted = evaluate(try roundTrip(declined.state), configuration: configuration, observation: safe)
+        let retryTime = now.addingTimeInterval(121)
+        let retrySample = observation(80, age: -121, topUp: .inactive(configuredLimit: 80))
+        let restarted = Automation.evaluate(state: try roundTrip(declined.state), configuration: configuration,
+                                            capabilities: capabilities, observation: retrySample, now: retryTime)
         XCTAssertNil(restarted.command)
-        let missed = Automation.evaluate(state: .init(), configuration: configuration, capabilities: capabilities,
-                                         observation: safe, request: .poll, now: departure)
+        let withoutSample = Automation.evaluate(state: restarted.state, configuration: configuration,
+                                                capabilities: capabilities, observation: safe, now: departure)
+        XCTAssertTrue(withoutSample.events.isEmpty)
+        let deadlineSample = observation(80, age: now.timeIntervalSince(departure), topUp: .inactive(configuredLimit: 80))
+        let missed = Automation.evaluate(state: withoutSample.state, configuration: configuration, capabilities: capabilities,
+                                         observation: deadlineSample, request: .poll, now: departure)
         XCTAssertEqual(missed.events.count, 1)
         guard case .some(.departureMissed) = missed.events.first else { return XCTFail("Expected a missed departure") }
         XCTAssertNil(missed.command)
         let repeated = Automation.evaluate(state: try roundTrip(missed.state), configuration: configuration,
-                                           capabilities: capabilities, observation: safe, request: .poll, now: departure)
+                                           capabilities: capabilities, observation: deadlineSample, request: .poll, now: departure)
         XCTAssertTrue(repeated.events.isEmpty)
     }
 

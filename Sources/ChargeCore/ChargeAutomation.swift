@@ -130,6 +130,7 @@ public enum ChargeAutomation {
         fileprivate var bandLower: Int?
         fileprivate var thermalThreshold: Double?
         fileprivate var completedDepartures: [UUID: Date] = [:]
+        fileprivate var attemptedDepartures: [UUID: Date]?
         fileprivate var observedTime: Date?
         fileprivate var replyDeadline: Date?
         fileprivate var retryNotBefore: Date?
@@ -181,13 +182,16 @@ public enum ChargeAutomation {
         var departure: DepartureSchedule.Occurrence?
         if let occurrence = scheduleOccurrence,
            state.completedDepartures[occurrence.scheduleID].map({ $0 < occurrence.departure }) ?? true {
-            if state.completedDepartures[occurrence.scheduleID] == nil && state.completedDepartures.count >= 32 {
+            let attempted = state.attemptedDepartures?[occurrence.scheduleID]
+            let knownSchedules = Set(state.completedDepartures.keys).union(state.attemptedDepartures?.keys.map { $0 } ?? [])
+            if !knownSchedules.contains(occurrence.scheduleID) && knownSchedules.count >= 32 {
                 evaluation.events.append(.refused(.scheduleLimitReached))
             } else if now >= occurrence.departure {
-                evaluation.recordDeparture(occurrence)
-                let full = freshBattery(observation, now: now)?.percent == 100
-                evaluation.events.append(full ? .departureSatisfied(occurrence) : .departureMissed(occurrence))
-            } else {
+                if let battery = freshBattery(observation, now: now) {
+                    evaluation.recordDeparture(occurrence)
+                    evaluation.events.append(battery.percent == 100 ? .departureSatisfied(occurrence) : .departureMissed(occurrence))
+                }
+            } else if attempted.map({ $0 < occurrence.departure }) ?? true {
                 departure = occurrence
             }
         }
@@ -357,6 +361,7 @@ private extension ChargeAutomation {
 
         mutating func recordDeparture(_ occurrence: DepartureSchedule.Occurrence) {
             state.completedDepartures[occurrence.scheduleID] = occurrence.departure
+            state.attemptedDepartures?.removeValue(forKey: occurrence.scheduleID)
         }
 
         mutating func endTopUp(_ reason: EndReason) {
@@ -380,7 +385,10 @@ private extension ChargeAutomation {
             guard readback == .inactive(configuredLimit: baseline) else { return refuse(.externalChange) }
             _ = propose(.startTopUp(baseline: baseline, expiresAt: departure?.departure ?? now.addingTimeInterval(6 * 3600)),
                         now: now)
-            if command != nil, let departure = departure { recordDeparture(departure) }
+            if command != nil, let departure {
+                if state.attemptedDepartures == nil { state.attemptedDepartures = [:] }
+                state.attemptedDepartures?[departure.scheduleID] = departure.departure
+            }
             return transition
         }
 
