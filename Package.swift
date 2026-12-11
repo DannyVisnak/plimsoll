@@ -28,8 +28,8 @@ let package = Package(
             name: "plimsoll-lab",
             dependencies: ["ChargeCore", "ChargeHardware", "ChargeLab", "ChargePowerUI"]
         ),
-        .target(name: "PlimsollPresentation"),
-        .executableTarget(name: "PlimsollApp", dependencies: ["PlimsollPresentation"]),
+        .target(name: "PlimsollPresentation", dependencies: ["ChargeCore"]),
+        .executableTarget(name: "PlimsollApp", dependencies: ["PlimsollPresentation", "ChargeCore"]),
         .testTarget(name: "PlimsollPresentationTests", dependencies: ["PlimsollPresentation"]),
         .testTarget(name: "ChargeCoreTests", dependencies: ["ChargeCore"]),
         .testTarget(name: "ChargeHardwareTests", dependencies: ["ChargeCore", "ChargeHardware"]),

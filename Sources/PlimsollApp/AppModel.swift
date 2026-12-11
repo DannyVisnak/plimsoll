@@ -46,6 +46,7 @@ final class AppModel: ObservableObject {
     private let client: any PlimsollClient
     private let defaults: UserDefaults
     private let localStore: LocalChargingStore
+    let automation: AutomationControls
     private var loadedPresets = false
     private var historyRevision = 0
     private var statusRead: Task<AppStatus?, Never>?
@@ -55,11 +56,13 @@ final class AppModel: ObservableObject {
     init(
         client: any PlimsollClient = BundledPlimsoll(),
         defaults: UserDefaults = .standard,
-        localStore: LocalChargingStore = LocalChargingStore()
+        localStore: LocalChargingStore = LocalChargingStore(),
+        automationAdapter: (any VerifiedAutomationAdapter)? = nil
     ) {
         self.client = client
         self.defaults = defaults
         self.localStore = localStore
+        automation = AutomationControls(store: localStore, defaults: defaults, adapter: automationAdapter)
         keepChargingHistory = defaults.object(forKey: "keepChargingHistory") as? Bool ?? true
         showPercent = defaults.bool(forKey: "showPercent")
         hardwarePercent = defaults.bool(forKey: "hardwarePercent")
@@ -80,19 +83,19 @@ final class AppModel: ObservableObject {
     var advertisedLimits: [Int] { status?.settableLimits(at: Date()) ?? [] }
 
     var settableLimits: [Int] {
-        guard operation == nil, writeNotice != .checkRequired else { return [] }
+        guard operation == nil, writeNotice != .checkRequired, automation.canChangeLimit else { return [] }
         return advertisedLimits
     }
 
     var restoreConfirmation: AppStatus.RestoreConfirmation? {
-        guard operation == nil, writeNotice != .checkRequired else { return nil }
+        guard operation == nil, writeNotice != .checkRequired, automation.canChangeLimit else { return nil }
         return status?.restoreConfirmation(at: Date())
     }
 
     var canRestore: Bool { restoreConfirmation != nil }
 
     var removalConfirmation: AppStatus.RemovalConfirmation? {
-        guard operation == nil, writeNotice != .checkRequired, writeNotice != .removeUnconfirmed else { return nil }
+        guard operation == nil, writeNotice != .checkRequired, writeNotice != .removeUnconfirmed, automation.canChangeLimit else { return nil }
         return status?.removalConfirmation(at: Date())
     }
 
@@ -114,6 +117,7 @@ final class AppModel: ObservableObject {
         if let activePreset, next?.native?.currentLimit != presetLimit(activePreset) { self.activePreset = nil }
         if !loadedPresets { await loadPresets() }
         await recordHistory(next)
+        if operation == nil { await automation.observe(next, writesApproved: writesApproved, keepHistory: keepChargingHistory) }
     }
 
     private func readStatus() async -> AppStatus? {
@@ -168,7 +172,7 @@ final class AppModel: ObservableObject {
 
     @discardableResult
     func restore(_ approval: AppStatus.RestoreConfirmation) async -> Bool {
-        guard operation == nil, writeNotice != .checkRequired else { return false }
+        guard operation == nil, writeNotice != .checkRequired, automation.canChangeLimit else { return false }
         operation = .restoring
         defer { operation = nil }
         writeNotice = nil
@@ -192,7 +196,7 @@ final class AppModel: ObservableObject {
     }
 
     func remove(_ approval: AppStatus.RemovalConfirmation) async -> Bool {
-        guard operation == nil, writeNotice != .checkRequired, writeNotice != .removeUnconfirmed else { return false }
+        guard operation == nil, writeNotice != .checkRequired, writeNotice != .removeUnconfirmed, automation.canChangeLimit else { return false }
         operation = .removing
         defer { operation = nil }
         writeNotice = nil
@@ -226,7 +230,8 @@ final class AppModel: ObservableObject {
             return false
         }
         let ownKeys = ["showPercent", "hardwarePercent", "setupCompleted", "writesApproved",
-                       "skipQuitConfirmation", "keepChargingHistory"]
+                       "skipQuitConfirmation", "keepChargingHistory", "chargeSuite.hold", "chargeSuite.heat",
+                       "chargeSuite.lower", "chargeSuite.heatThreshold", "chargeSuite.departure"]
         for key in ownKeys { defaults.removeObject(forKey: key) }
         return true
     }

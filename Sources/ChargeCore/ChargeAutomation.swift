@@ -135,6 +135,10 @@ public enum ChargeAutomation {
         fileprivate var retryNotBefore: Date?
         fileprivate var stopAfterStart: EndReason?
 
+        public var requiresRecovery: Bool {
+            topUp != nil || hold != nil || pending != nil || outcomeUncertain
+        }
+
         public init(namespace: UUID = UUID()) { self.namespace = namespace }
     }
 

@@ -1,0 +1,196 @@
+import ChargeCore
+import Foundation
+import PlimsollPresentation
+import SwiftUI
+
+@MainActor
+protocol VerifiedAutomationAdapter {
+    func inspect(_ status: AppStatus) async throws -> (
+        ChargeAutomation.Capabilities, ChargeAutomation.Observation
+    )
+    func execute(_ command: ChargeAutomation.Command) async -> ChargeAutomation.Outcome
+}
+
+@MainActor
+final class AutomationControls: ObservableObject {
+    @Published private(set) var capabilities = ChargeAutomation.Capabilities()
+    @Published private(set) var state: ChargeAutomation.State?
+    @Published private(set) var isApplying = false
+    @Published private(set) var checkRequired = false
+    @Published private(set) var stateKnown = false
+    @Published private(set) var pluggedIn = false
+    @Published private(set) var holdEnabled = false
+    @Published private(set) var heatEnabled = false
+    @Published private(set) var departureEnabled = false
+    @Published private(set) var holdLower = 75
+    @Published private(set) var heatThreshold = 40
+    @Published private(set) var departureTime = Date()
+    @Published private(set) var departureDays: Set<Int> = [2, 3, 4, 5, 6]
+    @Published var confirmsDeparture = false
+
+    private let store: LocalChargingStore
+    private let defaults: UserDefaults
+    private let adapter: (any VerifiedAutomationAdapter)?
+    private var schedule: DepartureSchedule?
+    private var lastStatus: AppStatus?
+    private var writesApproved = false
+    private var historyEnabled = true
+
+    init(store: LocalChargingStore, defaults: UserDefaults, adapter: (any VerifiedAutomationAdapter)? = nil) {
+        self.store = store
+        self.defaults = defaults
+        self.adapter = adapter
+        holdEnabled = defaults.bool(forKey: "chargeSuite.hold")
+        heatEnabled = defaults.bool(forKey: "chargeSuite.heat")
+        if let value = defaults.object(forKey: "chargeSuite.lower") as? Int, (20...94).contains(value) {
+            holdLower = value
+        }
+        if let value = defaults.object(forKey: "chargeSuite.heatThreshold") as? Int, (30...50).contains(value) {
+            heatThreshold = value
+        }
+        if let data = defaults.data(forKey: "chargeSuite.departure"),
+           let saved = try? JSONDecoder().decode(DepartureSchedule.self, from: data), saved.isValid {
+            schedule = saved
+            departureEnabled = true
+            departureDays = saved.weekdays
+            departureTime = Calendar.current.date(bySettingHour: saved.hour, minute: saved.minute,
+                                                   second: 0, of: Date()) ?? Date()
+        }
+    }
+
+    var canChangeLimit: Bool { stateKnown && !isApplying && !checkRequired && state?.requiresRecovery != true }
+
+    var canTopUp: Bool {
+        guard canChangeLimit, writesApproved, pluggedIn,
+              let limit = lastStatus?.native?.currentLimit else { return false }
+        return capabilities.temporaryTopUp && capabilities.topUpBaselines.contains(limit)
+    }
+
+    var canInhibit: Bool {
+        !isApplying && !checkRequired && writesApproved && pluggedIn && capabilities.chargeInhibit
+    }
+
+    var configuredLimit: Int? { lastStatus?.native?.currentLimit }
+
+    func observe(_ status: AppStatus?, writesApproved: Bool, keepHistory: Bool) async {
+        lastStatus = status
+        self.writesApproved = writesApproved
+        historyEnabled = keepHistory
+        pluggedIn = status?.externalPower == true
+        if !stateKnown {
+            do {
+                state = try await store.automationState()
+                stateKnown = true
+            } catch {
+                checkRequired = true
+                return
+            }
+        }
+        guard let status, status.isFresh(at: Date()), adapter != nil else {
+            capabilities = ChargeAutomation.Capabilities()
+            return
+        }
+        await advance(.poll)
+    }
+
+    func startTopUp() async {
+        guard canTopUp else { return }
+        await advance(.startTopUp)
+    }
+
+    func cancelTopUp() async {
+        guard state?.topUp != nil else { return }
+        await advance(.cancelTopUp)
+    }
+
+    func setHold(_ value: Bool) {
+        guard !value || (canInhibit && (configuredLimit ?? 0) > holdLower) else { return }
+        holdEnabled = value
+        defaults.set(value, forKey: "chargeSuite.hold")
+    }
+
+    func setHeat(_ value: Bool) {
+        guard !value || canInhibit else { return }
+        heatEnabled = value
+        defaults.set(value, forKey: "chargeSuite.heat")
+    }
+
+    func setHoldLower(_ value: Int) {
+        guard (20..<min(configuredLimit ?? 80, 95)).contains(value) else { return }
+        holdLower = value
+        defaults.set(value, forKey: "chargeSuite.lower")
+    }
+
+    func setHeatThreshold(_ value: Int) {
+        guard (30...50).contains(value) else { return }
+        heatThreshold = value
+        defaults.set(value, forKey: "chargeSuite.heatThreshold")
+    }
+
+    func setDepartureTime(_ time: Date) {
+        departureTime = time
+        if departureEnabled { configureDeparture(enabled: true) }
+    }
+
+    func setDepartureDays(_ days: Set<Int>) {
+        guard !days.isEmpty, days.allSatisfy({ (1...7).contains($0) }) else { return }
+        departureDays = days
+        if departureEnabled { configureDeparture(enabled: true) }
+    }
+
+    func configureDeparture(enabled: Bool) {
+        guard enabled else {
+            schedule = nil
+            departureEnabled = false
+            defaults.removeObject(forKey: "chargeSuite.departure")
+            return
+        }
+        guard canTopUp else { return }
+        let calendar = Calendar.current
+        let dateParts = calendar.dateComponents([.hour, .minute], from: departureTime)
+        guard let hour = dateParts.hour, let minute = dateParts.minute else { return }
+        let next = DepartureSchedule(weekdays: departureDays, hour: hour, minute: minute,
+                                     timeZoneIdentifier: calendar.timeZone.identifier,
+                                     leadMinutes: 120, enabledAt: Date())
+        guard next.isValid, let encoded = try? JSONEncoder().encode(next) else { return }
+        defaults.set(encoded, forKey: "chargeSuite.departure")
+        schedule = next
+        departureEnabled = true
+    }
+
+    private func advance(_ request: ChargeAutomation.Request) async {
+        guard let adapter, !isApplying, let status = lastStatus, status.isFresh(at: Date()) else { return }
+        isApplying = true
+        defer { isApplying = false }
+        do {
+            let inspection = try await adapter.inspect(status)
+            guard status.sampledAt == lastStatus?.sampledAt else { return }
+            capabilities = writesApproved ? inspection.0 : ChargeAutomation.Capabilities()
+            if request == .poll, !holdEnabled, !heatEnabled, schedule == nil, state?.requiresRecovery != true {
+                state = try await store.automationState()
+                guard state?.requiresRecovery == true else { return }
+            }
+
+            // The chosen and observed cap is separate from an effective temporary state.
+            let baseline = state?.topUp?.baseline ?? status.native?.currentLimit ?? 80
+            let policy = ChargePolicy(upperLimit: baseline, lowerLimit: holdEnabled ? holdLower : nil,
+                                      heatPauseCelsius: heatEnabled ? Double(heatThreshold) : nil)
+            let next = try await store.evaluateAutomation(
+                configuration: .init(policy: policy, departure: schedule),
+                capabilities: capabilities, observation: inspection.1,
+                request: request, now: Date(), recordEvents: historyEnabled
+            )
+            state = next.state
+            checkRequired = next.state.outcomeUncertain
+            guard let command = next.command else { return }
+            // Only dispatch a new command returned after its state was persisted.
+            let outcome = await adapter.execute(command)
+            let resolved = try await store.resolveAutomation(commandID: command.id, outcome: outcome,
+                                                              now: Date(), recordEvents: historyEnabled)
+            state = resolved.state
+            checkRequired = resolved.state.outcomeUncertain
+        } catch {
+            checkRequired = true
+        }
+    }
+}

@@ -67,6 +67,7 @@ struct SettingsView: View {
                 Text("Plimsoll asks macOS to stop charging at this level.").foregroundStyle(.secondary)
                 Button("Open Battery Settings…") { model.openBatterySettings() }
             }
+            ChargingRuleRows(controls: model.automation)
             Section { statusRows }
             Section { restoreRows }
         }
@@ -154,6 +155,7 @@ struct SettingsView: View {
         Form {
             presetPicker(.dock, title: "Dock")
             presetPicker(.travel, title: "Travel")
+            DepartureRuleRows(controls: model.automation)
             Text("Presets change only when you choose one, unless you turn on rules.")
                 .foregroundStyle(.secondary)
             if model.localStoreUnavailable {

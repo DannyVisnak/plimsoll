@@ -39,7 +39,7 @@ final class PlimsollDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        model.operation == nil ? .terminateNow : .terminateCancel
+        model.operation == nil && !model.automation.isApplying ? .terminateNow : .terminateCancel
     }
 
     func showSetup() {

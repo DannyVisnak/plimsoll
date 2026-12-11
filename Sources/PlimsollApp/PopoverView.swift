@@ -57,6 +57,7 @@ struct PopoverView: View {
                 }
                 .disabled(!model.writesApproved || !available.contains(model.travelLimit ?? -1))
             }
+            TopUpControl(controls: model.automation, manualOperationInProgress: model.operation != nil)
             if model.writeNotice == .checkRequired || ["busy", "conflict"].contains(model.status?.native?.state ?? "") {
                 Button("Check Again") { Task { await model.refresh(reconcile: true) } }
             }

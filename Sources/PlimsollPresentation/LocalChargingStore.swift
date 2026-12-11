@@ -1,3 +1,4 @@
+import ChargeCore
 import Darwin
 import Foundation
 
@@ -37,6 +38,11 @@ public struct ChargingTimelineEvent: Codable, Equatable, Sendable {
     public let preset: ChargePreset?
 }
 
+public struct AutomationJournalEntry: Codable, Equatable {
+    public let occurredAt: Date
+    public let event: ChargeAutomation.Event
+}
+
 public actor LocalChargingStore {
     public struct Retention: Sendable {
         let maximumAge: TimeInterval
@@ -52,6 +58,7 @@ public actor LocalChargingStore {
         case storageUnavailable
         case invalidState
         case busy
+        case automationRecoveryRequired
     }
 
     private struct Archive: Codable, Equatable {
@@ -60,6 +67,13 @@ public actor LocalChargingStore {
         var checkpoint: Checkpoint?
         var ignoreSamplesThrough: Date?
         var events: [ChargingTimelineEvent] = []
+        var automation: AutomationJournal?
+    }
+
+    private struct AutomationJournal: Codable, Equatable {
+        var state = ChargeAutomation.State()
+        var events: [AutomationJournalEntry] = []
+        var clearedThrough: Date?
     }
 
     private struct Checkpoint: Codable, Equatable {
@@ -161,12 +175,80 @@ public actor LocalChargingStore {
         return try encoder.encode(readback)
     }
 
+    /// Recovery and presentation only. A pending command from this read must never be dispatched.
+    public func automationState() throws -> ChargeAutomation.State? {
+        try withArchive { $0.automation?.state }
+    }
+
+    /// Returns only a new decision. Its pending state is synchronized to disk before return.
+    public func evaluateAutomation(configuration: ChargeAutomation.Configuration, capabilities: ChargeAutomation.Capabilities,
+                                   observation: ChargeAutomation.Observation, request: ChargeAutomation.Request = .poll,
+                                   now: Date, recordEvents: Bool = true) throws -> ChargeAutomation.Transition {
+        try updateAutomation(at: now, recordEvents: recordEvents) { state in
+            ChargeAutomation.evaluate(state: state, configuration: configuration, capabilities: capabilities,
+                                      observation: observation, request: request, now: now)
+        }
+    }
+
+    public func resolveAutomation(commandID: ChargeAutomation.Command.ID, outcome: ChargeAutomation.Outcome,
+                                  now: Date, recordEvents: Bool = true) throws -> ChargeAutomation.Transition {
+        try updateAutomation(at: now, recordEvents: recordEvents) { state in
+            ChargeAutomation.resolve(state: state, commandID: commandID, outcome: outcome, now: now)
+        }
+    }
+
+    public func automationEvents(at now: Date) throws -> [AutomationJournalEntry] {
+        guard now.timeIntervalSinceReferenceDate.isFinite else { throw Failure.invalidState }
+        return try withArchive { archive in
+            prune(&archive, at: now)
+            return archive.automation?.events ?? []
+        }
+    }
+
+    private func updateAutomation(at now: Date, recordEvents: Bool,
+                                  _ transitionFor: (ChargeAutomation.State) -> ChargeAutomation.Transition) throws -> ChargeAutomation.Transition {
+        guard now.timeIntervalSinceReferenceDate.isFinite else { throw Failure.invalidState }
+        return try withArchive { archive in
+            var journal = archive.automation ?? AutomationJournal()
+            let prior = journal.state
+            let transition = transitionFor(prior)
+            if let command = transition.command {
+                guard prior.pending == nil, !prior.outcomeUncertain,
+                      transition.state.pending == command, command.id.namespace == prior.namespace else {
+                    throw Failure.invalidState
+                }
+            }
+            journal.state = transition.state
+            if recordEvents && (journal.clearedThrough.map { now > $0 } ?? true) {
+                for event in transition.events where Self.isNew(event, at: now, prior: prior, history: journal.events) {
+                    journal.events.append(AutomationJournalEntry(occurredAt: now, event: event))
+                }
+            }
+            archive.automation = journal
+            prune(&archive, at: now)
+            return transition
+        }
+    }
+
+    private static func isNew(_ event: ChargeAutomation.Event, at now: Date, prior: ChargeAutomation.State,
+                              history: [AutomationJournalEntry]) -> Bool {
+        if case .commandUncertain = event, prior.outcomeUncertain { return false }
+        let deduplicationWindow: TimeInterval
+        if case .refused = event { deduplicationWindow = 300 } else { deduplicationWindow = 0 }
+        return !history.contains { $0.event == event && abs(now.timeIntervalSince($0.occurredAt)) <= deduplicationWindow }
+    }
+
     public func clearTimeline(at now: Date) throws {
         guard now.timeIntervalSinceReferenceDate.isFinite else { throw Failure.invalidState }
         try withArchive { archive in
             archive.events.removeAll()
             archive.checkpoint = nil
             archive.ignoreSamplesThrough = now
+            if var journal = archive.automation {
+                journal.events.removeAll()
+                journal.clearedThrough = max(now, journal.clearedThrough ?? now)
+                archive.automation = journal
+            }
         }
     }
 
@@ -181,6 +263,7 @@ public actor LocalChargingStore {
     public func clear() throws {
         // Clear all product data through the same serialization boundary as a write.
         try withFileLock {
+            guard try readArchive().automation?.state.requiresRecovery != true else { throw Failure.automationRecoveryRequired }
             if unlink(archiveURL.path) != 0 && errno != ENOENT { throw Failure.storageUnavailable }
         }
     }
@@ -188,6 +271,10 @@ public actor LocalChargingStore {
     private func prune(_ archive: inout Archive, at now: Date) {
         let oldest = now.addingTimeInterval(-retention.maximumAge)
         archive.events = Array(archive.events.filter { $0.occurredAt >= oldest }.suffix(retention.maximumEvents))
+        if var journal = archive.automation {
+            journal.events = Array(journal.events.filter { $0.occurredAt >= oldest }.suffix(retention.maximumEvents))
+            archive.automation = journal
+        }
     }
 
     private static func observation(_ status: AppStatus, at now: Date) -> Checkpoint? {
@@ -258,10 +345,40 @@ public actor LocalChargingStore {
             var current = original
             let result = try update(&current)
             if current != original {
-                try JSONEncoder().encode(current).write(to: archiveURL, options: .atomic)
+                try writeArchive(current)
             }
             return result
         }
+    }
+
+    private func writeArchive(_ archive: Archive) throws {
+        let data = try JSONEncoder().encode(archive)
+        guard data.count <= 1_048_576 else { throw Failure.invalidState }
+        guard archive.automation != nil else {
+            try data.write(to: archiveURL, options: .atomic)
+            return
+        }
+        // Flush the new contents before the atomic replacement, then flush the directory entry.
+        let temporary = directory.appendingPathComponent(".local-charging-\(UUID().uuidString)")
+        let descriptor = open(temporary.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode_t(0o600))
+        guard descriptor >= 0 else { throw Failure.storageUnavailable }
+        let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        defer {
+            try? file.close()
+            _ = unlink(temporary.path)
+        }
+        try file.write(contentsOf: data)
+        try file.synchronize()
+        guard rename(temporary.path, archiveURL.path) == 0 else { throw Failure.storageUnavailable }
+        try synchronizeDirectory(directory)
+        try synchronizeDirectory(directory.deletingLastPathComponent())
+    }
+
+    private func synchronizeDirectory(_ path: URL) throws {
+        let descriptor = open(path.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard descriptor >= 0 else { throw Failure.storageUnavailable }
+        defer { _ = close(descriptor) }
+        guard fsync(descriptor) == 0 else { throw Failure.storageUnavailable }
     }
 
     private func readArchive() throws -> Archive {
@@ -279,6 +396,7 @@ public actor LocalChargingStore {
               let data = try file.read(upToCount: 1_048_577), data.count == Int(info.st_size),
               let archive = try? JSONDecoder().decode(Archive.self, from: data) else { throw Failure.invalidState }
         guard archive.schemaVersion == 1, archive.events.count <= 512,
+              archive.automation.map({ $0.events.count <= 512 }) ?? true,
               archive.presets.keys.allSatisfy({ ChargePreset(rawValue: $0) != nil }),
               archive.presets.values.allSatisfy(AppStatus.isAppleLimit) else { throw Failure.invalidState }
         return archive
