@@ -4,7 +4,15 @@ set -euo pipefail
 app="${1:-dist/Plimsoll.app}"
 output="${2:-dist/signed}"
 : "${DEVELOPER_ID_APPLICATION:?Set to the Developer ID Application signing identity name or SHA-1 fingerprint}"
-: "${NOTARY_PROFILE:?Set to the notarytool keychain profile name (credentials stay in Keychain)}"
+if [[ -n "${NOTARY_PROFILE:-}" ]]; then
+  notary_options=(--keychain-profile "$NOTARY_PROFILE")
+else
+  : "${NOTARY_KEY_PATH:?Set NOTARY_PROFILE or a notary API key path}"
+  : "${NOTARY_KEY_ID:?Set the notary API key ID}"
+  : "${NOTARY_ISSUER:?Set the notary API issuer UUID}"
+  [[ -f "$NOTARY_KEY_PATH" ]] || { echo "notary API key file not found" >&2; exit 1; }
+  notary_options=(--key "$NOTARY_KEY_PATH" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER")
+fi
 [[ "$(uname -s)" == Darwin ]] || { echo "signing/notarization requires macOS and Xcode tools" >&2; exit 1; }
 [[ -d "$app" ]] || { echo "app bundle not found: $app" >&2; exit 1; }
 [[ ! -e "$output" && ! -L "$output" ]] || { echo "output already exists: $output" >&2; exit 1; }
@@ -24,7 +32,14 @@ done
 codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID_APPLICATION" "$signed_app"
 codesign --verify --deep --strict --verbose=2 "$signed_app"
 ditto -c -k --sequesterRsrc --keepParent "$signed_app" "$submission"
-xcrun notarytool submit "$submission" --keychain-profile "$NOTARY_PROFILE" --wait
+xcrun notarytool submit "$submission" "${notary_options[@]}" --wait --output-format json > "$stage/notary-result.json"
+python3 - "$stage/notary-result.json" <<'PYNOTARY'
+import json, sys
+with open(sys.argv[1]) as response:
+    result = json.load(response)
+if result.get("status") != "Accepted":
+    raise SystemExit(f'Notarization was not accepted (submission {result.get("id", "unknown")}).')
+PYNOTARY
 xcrun stapler staple "$signed_app"
 xcrun stapler validate "$signed_app"
 codesign --verify --deep --strict --verbose=2 "$signed_app"

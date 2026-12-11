@@ -1,0 +1,150 @@
+name: Sign reviewed macOS artifact
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_run:
+        description: Successful Plimsoll CI run ID
+        required: true
+        type: string
+      source_sha:
+        description: Full reviewed source commit SHA for that run
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: plimsoll-release-signing
+  cancel-in-progress: false
+
+jobs:
+  sign:
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/release/v0.1'
+    runs-on: macos-15
+    timeout-minutes: 45
+    environment: plimsoll-signing
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Verify the reviewed source run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.source_run }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_RUN" =~ ^[0-9]+$ ]]
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" > "$RUNNER_TEMP/plimsoll-source-run.json"
+          python3 - "$RUNNER_TEMP/plimsoll-source-run.json" <<'PY'
+          import json, os, sys
+          with open(sys.argv[1]) as file:
+              run = json.load(file)
+          accepted = (
+              run["head_sha"] == os.environ["SOURCE_SHA"]
+              and run["conclusion"] == "success"
+              and run["event"] == "push"
+              and run["head_repository"]["full_name"] == os.environ["GITHUB_REPOSITORY"]
+              and run["head_branch"] in {"main", "release/v0.1"}
+              and run["path"] == ".github/workflows/ci.yml"
+          )
+          if not accepted:
+              raise SystemExit("Expected a successful push CI workflow for the reviewed Plimsoll commit.")
+          PY
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: Plimsoll-macos-arm64-unsigned
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.source_run }}
+          path: candidate
+
+      - name: Verify and extract the original app
+        run: |
+          set -euo pipefail
+          cd candidate
+          python3 - <<'PY'
+          import hashlib, stat, zipfile
+          from pathlib import Path
+          archive = Path("Plimsoll-macos-arm64.zip")
+          listed = Path("SHA256SUMS").read_text().split()
+          if listed != [hashlib.sha256(archive.read_bytes()).hexdigest(), archive.name]:
+              raise SystemExit("Candidate archive checksum mismatch.")
+          files = {
+              "Plimsoll.app/Contents/Info.plist",
+              "Plimsoll.app/Contents/MacOS/PlimsollApp",
+              "Plimsoll.app/Contents/MacOS/plimsoll",
+          }
+          folders = {"Plimsoll.app/", "Plimsoll.app/Contents/", "Plimsoll.app/Contents/MacOS/"}
+          with zipfile.ZipFile(archive) as bundled:
+              seen = set()
+              for entry in bundled.infolist():
+                  name = entry.filename
+                  if name in seen or name not in files | folders or stat.S_ISLNK(entry.external_attr >> 16):
+                      raise SystemExit(f"Unexpected candidate archive entry: {name!r}")
+                  seen.add(name)
+              if not files <= seen:
+                  raise SystemExit("Candidate app bundle is incomplete.")
+          PY
+          ditto -x -k Plimsoll-macos-arm64.zip .
+          /usr/libexec/PlistBuddy -c 'Print :LSUIElement' Plimsoll.app/Contents/Info.plist | grep -Fx true
+          for executable in Plimsoll.app/Contents/MacOS/{PlimsollApp,plimsoll}; do
+            test -x "$executable"
+            test "$(lipo -archs "$executable")" = arm64
+          done
+
+      - name: Sign, notarize, staple and verify
+        env:
+          DEVELOPER_P12: ${{ secrets.PLIMSOLL_DEVELOPER_ID_P12_BASE64 }}
+          DEVELOPER_P12_PASSWORD: ${{ secrets.PLIMSOLL_DEVELOPER_ID_P12_PASSWORD }}
+          NOTARY_API_KEY: ${{ secrets.PLIMSOLL_NOTARY_API_KEY_P8_BASE64 }}
+          NOTARY_KEY_ID: ${{ secrets.PLIMSOLL_NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.PLIMSOLL_NOTARY_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          : "${DEVELOPER_P12:?Missing Plimsoll Developer ID certificate}"
+          : "${DEVELOPER_P12_PASSWORD:?Missing Plimsoll certificate password}"
+          : "${NOTARY_API_KEY:?Missing Plimsoll notary API key}"
+          : "${NOTARY_KEY_ID:?Missing Plimsoll notary key ID}"
+          : "${NOTARY_ISSUER:?Missing Plimsoll notary issuer ID}"
+          umask 077
+          secrets_dir="$(mktemp -d "$RUNNER_TEMP/plimsoll-signing.XXXXXX")"
+          keychain="$secrets_dir/plimsoll.keychain-db"
+          cleanup() {
+            security delete-keychain "$keychain" >/dev/null 2>&1 || true
+            rm -rf -- "$secrets_dir"
+          }
+          trap cleanup EXIT
+          printf '%s' "$DEVELOPER_P12" | base64 --decode > "$secrets_dir/developer.p12"
+          printf '%s' "$NOTARY_API_KEY" | base64 --decode > "$secrets_dir/notary.p8"
+          chain_password="$(openssl rand -hex 32)"
+          security create-keychain -p "$chain_password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$chain_password" "$keychain"
+          security import "$secrets_dir/developer.p12" -P "$DEVELOPER_P12_PASSWORD" -T /usr/bin/codesign -f pkcs12 -k "$keychain"
+          security set-key-partition-list -S apple-tool:,apple: -k "$chain_password" "$keychain"
+          security list-keychains -d user -s "$keychain"
+          DEVELOPER_ID_APPLICATION="$(security find-identity -v -p codesigning "$keychain" |
+            awk '/Developer ID Application:/ {print $2; count++} END {if (count != 1) exit 1}')"
+          export DEVELOPER_ID_APPLICATION
+          export NOTARY_KEY_PATH="$secrets_dir/notary.p8" NOTARY_KEY_ID NOTARY_ISSUER
+          unset DEVELOPER_P12 DEVELOPER_P12_PASSWORD NOTARY_API_KEY chain_password
+          scripts/sign-notarize-macos-app.sh candidate/Plimsoll.app signed
+          (cd signed && shasum -c SHA256SUMS)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Plimsoll-signed-${{ inputs.source_sha }}
+          path: |
+            signed/Plimsoll-macos-arm64.zip
+            signed/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
