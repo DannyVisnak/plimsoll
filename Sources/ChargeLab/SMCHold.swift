@@ -35,6 +35,7 @@ public enum SMCHoldError: LocalizedError {
     case wrongSize(SMCKey, UInt32)
     case readback(SMCKey, expected: SMCByte, actual: String)
     case externalPowerRequired
+    case chargingBaselineRequired
 
     public var errorDescription: String? {
         switch self {
@@ -44,6 +45,7 @@ public enum SMCHoldError: LocalizedError {
         case .readback(let key, let expected, let actual):
             return "\(key.rawValue) expected \(smcHex([expected.rawValue])) but read \(actual)."
         case .externalPowerRequired: return "External power must be connected and readable."
+        case .chargingBaselineRequired: return "chargingBaselineRequired"
         }
     }
 }
@@ -125,11 +127,11 @@ public struct HoldBattery: Encodable {
     }
 
     fileprivate var reportsStopped: Bool {
-        isCharging == false || amperage.map { $0 <= 0 } == true
+        isCharging == false
     }
 
     fileprivate var reportsCharging: Bool {
-        externalPowerConnected == true && (isCharging == true || amperage.map { $0 > 0 } == true)
+        externalPowerConnected == true && isCharging == true
     }
 }
 
@@ -151,6 +153,12 @@ public struct HoldResult {
     public let chargingStopped: Bool
     public let chargingResumed: Bool
     public let restore: SMCRestoreResult
+
+    package var qualificationExitStatus: Int32 {
+        guard restore.verified else { return 5 }
+        guard restore.recordRemoved, stop == .timeUp, chargingStopped, chargingResumed else { return 4 }
+        return 0
+    }
 }
 
 public struct SMCHold {
@@ -174,7 +182,9 @@ public struct SMCHold {
     ) throws -> HoldResult {
         guard LabCommand.holdSeconds.contains(seconds) else { throw LabUsageError.invalidDuration }
         try verify(.release)
-        try requireExternalPower(battery())
+        let baseline = battery()
+        try requireExternalPower(baseline)
+        guard baseline.reportsCharging else { throw SMCHoldError.chargingBaselineRequired }
 
         try announceRecovery(Self.recoveryLines)
         let start = clock.now
@@ -278,7 +288,9 @@ public struct SMCHold {
             try requireExternalPower(readings)
             try verify(.inhibit)
             let elapsed = clock.now - start
-            if elapsed > 15, readings.reportsStopped { stoppedSamples += 1 }
+            if elapsed > 15 {
+                stoppedSamples = readings.reportsStopped ? stoppedSamples + 1 : 0
+            }
             sample(Int(elapsed), readings)
             nextSample = clock.now + 5
         }
@@ -294,8 +306,12 @@ public struct SMCHold {
 
     private func observeResumption() -> Bool {
         let deadline = clock.now + 30
+        var consecutiveChargingSamples = 0
         while clock.now <= deadline {
-            if battery().reportsCharging { return true }
+            let reading = battery()
+            guard reading.externalPowerConnected == true else { return false }
+            consecutiveChargingSamples = reading.reportsCharging ? consecutiveChargingSamples + 1 : 0
+            if consecutiveChargingSamples >= 2 { return true }
             let remaining = deadline - clock.now
             if remaining <= 0 { break }
             clock.wait(seconds: min(5, remaining), interruptible: false)

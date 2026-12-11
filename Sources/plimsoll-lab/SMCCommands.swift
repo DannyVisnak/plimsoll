@@ -177,7 +177,7 @@ enum SMCCommands {
             print("Charging resumed within 30 seconds after restore: \(yesNo(result.chargingResumed)).")
             print("Restore readback verified: \(yesNo(result.restore.verified)).")
         }
-        return status(of: result.restore)
+        return result.qualificationExitStatus
     }
 
     private static func performHold(seconds: Int, sample: (Int, HoldBattery) -> Void) throws -> HoldResult {

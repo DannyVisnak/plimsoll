@@ -180,6 +180,7 @@ final class LabTests: XCTestCase {
         let fixture = HoldFixture()
         let result = try fixture.run()
         XCTAssertEqual(result.stop, .timeUp)
+        XCTAssertEqual(result.qualificationExitStatus, 0)
         XCTAssertTrue(result.chargingStopped)
         XCTAssertTrue(result.chargingResumed)
         XCTAssertTrue(result.restore.verified)
@@ -195,10 +196,33 @@ final class LabTests: XCTestCase {
         fixture.clock.signalAt = 12
         let result = try fixture.run()
         XCTAssertEqual(result.stop, .signal)
+        XCTAssertEqual(result.qualificationExitStatus, 4)
         XCTAssertEqual(fixture.elapsed, [5, 10])
         XCTAssertEqual(fixture.backend.releaseTimes, [12, 12])
         XCTAssertFalse(result.chargingStopped)
         XCTAssertTrue(result.restore.verified)
+    }
+
+    func testHoldRejectsAnAlreadyPausedBaselineBeforeAnyWrite() {
+        let fixture = HoldFixture()
+        fixture.initialCharging = false
+        XCTAssertThrowsError(try fixture.run()) { error in
+            guard let error = error as? SMCHoldError, case .chargingBaselineRequired = error else {
+                return XCTFail("Expected qualification to require a charging baseline")
+            }
+        }
+        XCTAssertTrue(fixture.backend.writes.isEmpty)
+        XCTAssertTrue(fixture.events.isEmpty)
+    }
+
+    func testHoldDoesNotQualifyWhenChargeNeverResumes() throws {
+        let fixture = HoldFixture()
+        fixture.resumesCharging = false
+        let result = try fixture.run()
+        XCTAssertTrue(result.restore.verified)
+        XCTAssertTrue(result.chargingStopped)
+        XCTAssertFalse(result.chargingResumed)
+        XCTAssertEqual(result.qualificationExitStatus, 4)
     }
 
     func testRecoveryTextIsPrintedBeforeFirstHardwareWrite() throws {
@@ -404,8 +428,11 @@ private final class HoldFixture {
     var elapsed: [Int] = []
     var removedBeforeVerified = false
     var watchdogFails = false
+    var initialCharging = true
+    var resumesCharging = true
     lazy var hold = SMCHold(backend: backend, clock: clock, battery: { [unowned self] in
         let charging = self.backend.bytes.values.allSatisfy { $0 == 0 }
+            && (self.clock.now == 0 ? self.initialCharging : self.resumesCharging)
         return HoldBattery(percent: 42, externalPowerConnected: true, isCharging: charging,
                            amperage: charging ? 100 : 0)
     })
