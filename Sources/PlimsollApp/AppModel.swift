@@ -38,7 +38,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var dockLimit: Int?
     @Published private(set) var travelLimit: Int?
     @Published private(set) var activePreset: ChargePreset?
-    @Published private(set) var history: [ChargingTimelineEvent] = []
+    @Published private(set) var history: [ChargingHistoryRow] = []
     @Published private(set) var keepChargingHistory: Bool
     @Published private(set) var localStoreUnavailable = false
 
@@ -116,8 +116,9 @@ final class AppModel: ObservableObject {
         status = next
         if let activePreset, next?.native?.currentLimit != presetLimit(activePreset) { self.activePreset = nil }
         if !loadedPresets { await loadPresets() }
-        await recordHistory(next)
+        let historyReady = await recordHistory(next, reload: false)
         if operation == nil { await automation.observe(next, writesApproved: writesApproved, keepHistory: keepChargingHistory) }
+        if historyReady { await reloadHistory() }
     }
 
     private func readStatus() async -> AppStatus? {
@@ -291,9 +292,9 @@ final class AppModel: ObservableObject {
             keepChargingHistory = enabled
             defaults.set(enabled, forKey: "keepChargingHistory")
             if enabled {
-                let restoredHistory = try await localStore.timeline(at: Date())
+                let restoredHistory = try await localStore.history(at: Date())
                 guard historyRevision == revision, keepChargingHistory else { return }
-                history = restoredHistory.reversed().map { $0 }
+                history = restoredHistory
             }
             localStoreUnavailable = false
         } catch {
@@ -312,10 +313,12 @@ final class AppModel: ObservableObject {
         }
     }
 
+    @discardableResult
     private func recordHistory(
-        _ sample: AppStatus?, preset: ChargePresetRequest? = nil, result: AppCommandResult? = nil
-    ) async {
-        guard keepChargingHistory, let sample else { return }
+        _ sample: AppStatus?, preset: ChargePresetRequest? = nil, result: AppCommandResult? = nil,
+        reload: Bool = true
+    ) async -> Bool {
+        guard keepChargingHistory, let sample else { return true }
         let revision = historyRevision
         do {
             let time = Date()
@@ -324,12 +327,25 @@ final class AppModel: ObservableObject {
                 recordedPreset = try await localStore.recordVerifiedPreset(preset, result: result, status: sample, at: time)
             }
             if !recordedPreset { try await localStore.record(sample, at: time) }
-            let recorded = try await localStore.timeline(at: time)
+            guard revision == historyRevision else { return false }
+            if reload { await reloadHistory() }
+            return true
+        } catch {
+            if revision == historyRevision { localStoreUnavailable = true }
+            return false
+        }
+    }
+
+    private func reloadHistory() async {
+        guard keepChargingHistory else { return }
+        let revision = historyRevision
+        do {
+            let recorded = try await localStore.history(at: Date())
             guard keepChargingHistory, revision == historyRevision else { return }
-            history = Array(recorded.reversed())
+            history = recorded
             localStoreUnavailable = false
         } catch {
-            localStoreUnavailable = true
+            if revision == historyRevision { localStoreUnavailable = true }
         }
     }
 

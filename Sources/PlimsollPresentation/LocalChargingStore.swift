@@ -43,6 +43,35 @@ public struct AutomationJournalEntry: Codable, Equatable {
     public let event: ChargeAutomation.Event
 }
 
+public struct ChargingHistoryRow: Equatable, Sendable {
+    public enum Automation: Equatable, Sendable {
+        case refused, commandConfirmed, commandDeclined, commandUncertain
+        case topUpEnding, topUpFinished, departureMissed, departureSatisfied
+
+        fileprivate init?(_ event: ChargeAutomation.Event) {
+            switch event {
+            case .refused: self = .refused
+            case .commandProposed: return nil
+            case .commandConfirmed: self = .commandConfirmed
+            case .commandDeclined: self = .commandDeclined
+            case .commandUncertain: self = .commandUncertain
+            case .topUpEnding: self = .topUpEnding
+            case .topUpFinished: self = .topUpFinished
+            case .departureMissed: self = .departureMissed
+            case .departureSatisfied: self = .departureSatisfied
+            }
+        }
+    }
+
+    public enum Content: Equatable, Sendable {
+        case timeline(ChargingTimelineEvent)
+        case automation(Automation)
+    }
+
+    public let occurredAt: Date
+    public let content: Content
+}
+
 public actor LocalChargingStore {
     public struct Retention: Sendable {
         let maximumAge: TimeInterval
@@ -214,6 +243,19 @@ public actor LocalChargingStore {
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = .sortedKeys
         return try encoder.encode(readback)
+    }
+
+    public func history(at now: Date) throws -> [ChargingHistoryRow] {
+        guard now.timeIntervalSinceReferenceDate.isFinite else { throw Failure.invalidState }
+        var archive = try Self.readExistingArchive(from: directory)
+        prune(&archive, at: now)
+        let battery = archive.events.map { ChargingHistoryRow(occurredAt: $0.occurredAt, content: .timeline($0)) }
+        let automation = (archive.automation?.events ?? []).compactMap { entry -> ChargingHistoryRow? in
+            guard let kind = ChargingHistoryRow.Automation(entry.event) else { return nil }
+            return ChargingHistoryRow(occurredAt: entry.occurredAt, content: .automation(kind))
+        }
+        return (battery + automation).reversed().filter { $0.occurredAt <= now }
+            .sorted { $0.occurredAt > $1.occurredAt }
     }
 
     /// Atomic archive replacements allow readers to use a verified existing descriptor

@@ -1,3 +1,4 @@
+import ChargeCore
 import Foundation
 import XCTest
 @testable import PlimsollPresentation
@@ -172,6 +173,41 @@ final class LocalChargingStoreTests: XCTestCase {
         XCTAssertEqual(events.last?.preset, .travel)
         XCTAssertEqual(events.last?.cause, .manualPreset)
         XCTAssertEqual(events.last?.limit, 95)
+    }
+
+    func testHistoryInterleavesBatteryAndAutomationWithoutShowingProposals() async throws {
+        let folder = temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = LocalChargingStore(directory: folder)
+        let empty = try await store.history(at: baseline)
+        XCTAssertTrue(empty.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+
+        try await store.record(status(at: 0), at: baseline)
+        let first = baseline.addingTimeInterval(1)
+        try await store.record(status(at: 1, charging: true), at: first)
+        let decision = try await store.evaluateAutomation(
+            configuration: .init(policy: ChargePolicy(upperLimit: 80)),
+            capabilities: .init(temporaryTopUp: true, topUpBaselines: [80]),
+            observation: .init(
+                battery: BatterySnapshot(percent: 80, isCharging: true, externalPowerConnected: true, timestamp: first),
+                topUp: .inactive(configuredLimit: 80), inhibit: .unknown
+            ),
+            request: .startTopUp, now: first
+        )
+        let command = try XCTUnwrap(decision.command)
+        let second = baseline.addingTimeInterval(2)
+        _ = try await store.resolveAutomation(commandID: command.id, outcome: .declined, now: second)
+        let archive = folder.appendingPathComponent("local-charging.json")
+        let before = try Data(contentsOf: archive)
+        let history = try await store.history(at: second)
+        XCTAssertEqual(history.map(\.occurredAt), [second, first])
+        XCTAssertEqual(history.first?.content, .automation(.commandDeclined))
+        guard case .timeline(let event) = history.last?.content else {
+            return XCTFail("Expected battery observation")
+        }
+        XCTAssertEqual(event.kind, .chargingStarted)
+        XCTAssertEqual(try Data(contentsOf: archive), before)
     }
 
     private func temporaryFolder() -> URL {

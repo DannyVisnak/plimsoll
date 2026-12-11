@@ -203,7 +203,10 @@ struct SettingsView: View {
             } else {
                 ForEach(Array(model.history.enumerated()), id: \.offset) { _, event in
                     LabeledContent {
-                        timelineLabel(event)
+                        switch event.content {
+                        case .timeline(let observation): timelineLabel(observation)
+                        case .automation(let automation): automationLabel(automation)
+                        }
                     } label: {
                         Text(event.occurredAt.formatted(date: .abbreviated, time: .shortened))
                     }
@@ -232,6 +235,19 @@ struct SettingsView: View {
         case .aboveLimitObserved:
             if let percent = event.batteryPercent { Text("Above your limit: \(percent)%") }
         case .aboveLimitCleared: Text("Charge limit")
+        }
+    }
+
+    @ViewBuilder private func automationLabel(_ event: ChargingHistoryRow.Automation) -> some View {
+        switch event {
+        case .refused: Text("Automation declined this request")
+        case .commandConfirmed: Text("Change confirmed by macOS")
+        case .commandDeclined: Text("Not applied and nothing changed")
+        case .commandUncertain: Text("Outcome could not be confirmed")
+        case .topUpEnding: Text("Top-up ending and limit not restored yet")
+        case .topUpFinished: Text("Top-up done and saved limit verified")
+        case .departureMissed: Text("Departure goal was not met")
+        case .departureSatisfied: Text("Departure check: battery at 100%")
         }
     }
 }
