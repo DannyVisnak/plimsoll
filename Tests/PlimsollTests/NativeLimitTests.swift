@@ -12,17 +12,68 @@ final class NativeLimitTests: XCTestCase {
         XCTAssertFalse(NativeLimitPolicy.supportedHost(model: "MacBookAir10,1", version: "27.0", build: "26A428", virtual: false))
     }
 
-    func testOnlyTheCorroboratedEmpiricalLimitsQualify() {
-        XCTAssertEqual(NativeLimitPolicy.limits, [80, 90])
-        XCTAssertEqual(corroborated(90, .entries([90, 90])), 90)
+    func testReadbackRequiresMatchingActiveRowsForEachCappedLimit() {
+        for limit in [80, 85, 90, 95] {
+            XCTAssertEqual(corroborated(limit, .entries([limit, limit])), limit)
+            XCTAssertNil(corroborated(limit, .entries([limit, nil])))
+            XCTAssertNil(corroborated(limit, .noLimit))
+        }
         XCTAssertNil(corroborated(90, .entries([90, 80])))
         XCTAssertNil(corroborated(90, .entries([nil, 90])))
         XCTAssertNil(corroborated(90, .unreadable))
         XCTAssertEqual(corroborated(85, .entries([85])), 85)
         XCTAssertEqual(corroborated(100, .noLimit, raw: 3), 100)
         XCTAssertNil(corroborated(100, .noLimit))
-        XCTAssertEqual(NativeLimitPolicy.planSet(80, current: 85, record: nil), .refuse(.unavailable))
-        XCTAssertEqual(NativeLimitPolicy.planSet(80, current: 100, record: nil), .refuse(.unavailable))
+    }
+
+    func testAdvertisedLimitsMatchTheProductionWriteAllowList() {
+        let limits = [80, 85, 90, 95]
+        XCTAssertEqual(NativeLimitPolicy.limits, limits)
+        XCTAssertEqual(NativeLimitStatus(.ready).settableLimits, limits)
+        XCTAssertTrue(NativeLimitStatus(.unsupported).settableLimits.isEmpty)
+        XCTAssertTrue(NativeLimitStatus(.unplugged).settableLimits.isEmpty)
+    }
+
+    func testEveryCappedLimitCanBeAnOriginalOrASupportedTarget() {
+        let limits = [80, 85, 90, 95]
+        for original in limits {
+            XCTAssertEqual(NativeLimitPolicy.planSet(original, current: original, record: nil), .unchanged)
+            for target in limits where target != original {
+                guard case .write(let pending) = NativeLimitPolicy.planSet(target, current: original, record: nil) else {
+                    return XCTFail("Expected a transaction for \(original)% to \(target)%")
+                }
+                XCTAssertEqual(pending, NativeLimitRecord(original: original, owned: nil, pending: target))
+                XCTAssertTrue(pending.isValid)
+                XCTAssertEqual(NativeLimitPolicy.planRestore(current: target, record: pending), .refuse(.recoveryRequired))
+                guard let confirmed = pending.confirming(target) else {
+                    return XCTFail("Expected a confirmed transaction for \(original)% to \(target)%")
+                }
+                XCTAssertTrue(confirmed.isValid)
+                XCTAssertEqual(NativeLimitPolicy.planRestore(current: target, record: confirmed), .write(original))
+                XCTAssertEqual(NativeLimitPolicy.planRestore(current: original, record: confirmed), .clear)
+            }
+        }
+    }
+
+    func testChangingBetweenNewCapsPreservesOriginalAndRefusesAnExternalChange() {
+        let owned = NativeLimitRecord(original: 80, owned: 85, pending: nil)
+        let pending = NativeLimitRecord(original: 80, owned: 85, pending: 95)
+        XCTAssertEqual(NativeLimitPolicy.planSet(95, current: 85, record: owned), .write(pending))
+        XCTAssertTrue(pending.isValid)
+        XCTAssertEqual(NativeLimitPolicy.planRestore(current: 85, record: pending), .write(80))
+        XCTAssertEqual(NativeLimitPolicy.planRestore(current: 95, record: pending), .refuse(.recoveryRequired))
+        XCTAssertEqual(NativeLimitPolicy.planRestore(current: 90, record: pending), .refuse(.externalChange))
+        XCTAssertEqual(pending.confirming(95), NativeLimitRecord(original: 80, owned: 95, pending: nil))
+    }
+
+    func testOneHundredAndOtherUnverifiedValuesStayOutsideProductionWrites() {
+        for invalid in [79, 81, 89, 99, 100, 101] {
+            XCTAssertEqual(NativeLimitPolicy.planSet(invalid, current: 85, record: nil), .refuse(.invalidLimit))
+            XCTAssertFalse(NativeLimitRecord(original: invalid, owned: 85, pending: nil).isValid)
+            XCTAssertFalse(NativeLimitRecord(original: 85, owned: invalid, pending: nil).isValid)
+            XCTAssertFalse(NativeLimitRecord(original: 85, owned: nil, pending: invalid).isValid)
+        }
+        XCTAssertEqual(NativeLimitPolicy.planSet(85, current: 100, record: nil), .refuse(.unavailable))
     }
 
     func testSetCannotOverwriteAnUnknownOrExternalChange() {

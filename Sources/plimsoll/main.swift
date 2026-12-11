@@ -61,7 +61,7 @@ Set the charge limit, then read it back from macOS to confirm.
 
 USAGE: \(executableName) set <percent> [--json]
 
-  <percent>   80 or 90
+  <percent>   \(NativeLimitPolicy.limits.map { String($0) }.joined(separator: ", "))
   --json      Machine-readable output
 
 Plimsoll saves your previous setting first, so `plimsoll restore` can put

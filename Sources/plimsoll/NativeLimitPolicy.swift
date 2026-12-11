@@ -45,7 +45,7 @@ enum NativeLimitPolicy {
         case write(Int)
     }
 
-    static let limits = [80, 90]
+    static let limits = [80, 85, 90, 95]
 
     static func supportedHost(model: String?, version: String?, build: String?, virtual: Bool?) -> Bool {
         model == "Mac16,13" && version == "27.0" && build == "26A428" && virtual == false

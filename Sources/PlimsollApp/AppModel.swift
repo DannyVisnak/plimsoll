@@ -61,9 +61,11 @@ final class AppModel: ObservableObject {
         !skipQuitConfirmation && (status?.statusLimitForQuit != nil || status?.native?.hasRecoveryRecord == true)
     }
 
+    var advertisedLimits: [Int] { status?.settableLimits(at: Date()) ?? [] }
+
     var settableLimits: [Int] {
         guard operation == nil, writeNotice != .checkRequired else { return [] }
-        return status?.settableLimits(at: Date()) ?? []
+        return advertisedLimits
     }
 
     var restoreConfirmation: AppStatus.RestoreConfirmation? {

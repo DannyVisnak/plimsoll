@@ -1,8 +1,10 @@
 # Plimsoll
 
-Plimsoll is a native macOS menu-bar app with a bundled command-line tool. It keeps a MacBook's charge limit at 80% or 90%. It has no account, ads, analytics or network service.
+Plimsoll is a native macOS menu-bar app with a bundled command-line tool. It keeps a MacBook's charge limit at 80%, 85%, 90% or 95%. It has no account, ads, analytics or network service.
 
 **Status: preview.** Plimsoll has not yet passed hardware acceptance. No prebuilt binary is published, so you need to build it from source.
+
+**Test build.** 80% and 90% have been checked on one physical Mac16,13 running macOS 27.0 (26A428) while plugged in. 85% and 95% are offered only on that same Mac and have not been tested on the hardware yet. Other Macs and macOS versions are untested.
 
 ## What it does
 
@@ -11,7 +13,7 @@ Plimsoll is a native macOS menu-bar app with a bundled command-line tool. It kee
 - Changes charge settings only when all of these are true:
   - The Mac is a physical M4 MacBook Air (Mac16,13) running macOS 27.0 (build 26A428).
   - The charger is connected.
-  - The current baseline is already verified at 80% or 90%.
+  - The current baseline is already verified at 80%, 85%, 90% or 95%.
   - Two independent sources agree on the current state.
 
 If any condition is not met, Plimsoll stays read-only.
@@ -45,7 +47,7 @@ The bundle is ad-hoc signed for development on your own Mac. It is not Developer
 | `doctor` | Read-only diagnosis |
 | `status` | Read-only current state |
 | `watch` | Read-only live view |
-| `set 80`, `set 90` | May change charge settings |
+| `set 80`, `set 85`, `set 90`, `set 95` | May change charge settings |
 | `restore` | May change charge settings |
 | `uninstall` | Restores settings only; then delete the app yourself |
 

@@ -68,9 +68,11 @@ public struct AppStatus: Sendable {
     }
 
     public func settableLimits(at now: Date) -> [Int] {
-        guard isFresh(at: now), externalPower, native?.state == "ready",
-              native?.currentLimit == 80 || native?.currentLimit == 90 else { return [] }
-        return [80, 90].filter { native?.settableLimits.contains($0) == true }
+        guard isFresh(at: now), externalPower, let native, native.state == "ready",
+              let current = native.currentLimit, Self.isAppleLimit(current) else { return [] }
+        let supported = Set(native.settableLimits.filter(Self.isAppleLimit))
+        guard supported.contains(current) else { return [] }
+        return supported.sorted()
     }
 
     public struct RestoreConfirmation: Equatable, Sendable {
@@ -94,7 +96,7 @@ public struct AppStatus: Sendable {
         guard isFresh(at: now), externalPower, let native,
               native.state == "ready" || native.state == "recoveryRequired",
               native.hasRecoveryRecord, native.canRestore,
-              let original = native.originalLimit, original == 80 || original == 90,
+              let original = native.originalLimit, Self.isAppleLimit(original),
               let value = native.revision, let revision = UUID(uuidString: value) else { return nil }
         return RestoreConfirmation(originalLimit: original, revision: revision)
     }
@@ -111,6 +113,10 @@ public struct AppStatus: Sendable {
     public func isFresh(at now: Date) -> Bool {
         let age = now.timeIntervalSince(sampledAt)
         return (0...30).contains(age) && batteryPercent != nil && charging != nil
+    }
+
+    static func isAppleLimit(_ value: Int) -> Bool {
+        (80...100).contains(value) && value.isMultiple(of: 5)
     }
 
     static func validPercent(_ value: Int?) -> Int? {

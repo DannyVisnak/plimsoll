@@ -6,9 +6,42 @@ final class PresentationTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_000)
     private let revision = UUID(uuidString: "BD16B75F-8638-4AF5-B66C-B4720379BB56")!
 
-    func testReadyStatusOnlyOffersVerifiedConstrainedValues() throws {
-        let status = try status(native: "ready", values: "[100,90,80,85,80]")
+    func testReadyStatusOffersAllFourValuesExposedByTheBackend() throws {
+        let status = try status(native: "ready", values: "[95,80,85,90,85,82,105]", current: 85)
+        XCTAssertEqual(status.settableLimits(at: now), [80, 85, 90, 95])
+    }
+
+    func testReadyStatusCanOfferOneHundredWhenTheBackendExposesIt() throws {
+        let status = try status(native: "ready", values: "[80,85,90,95,100]", current: 100)
+        XCTAssertEqual(status.settableLimits(at: now), [80, 85, 90, 95, 100])
+    }
+
+    func testReadyStatusDoesNotInventValuesMissingFromTheBackend() throws {
+        let status = try status(native: "ready", values: "[80,90]")
         XCTAssertEqual(status.settableLimits(at: now), [80, 90])
+    }
+
+    func testReadyStatusCannotWriteWhenTheCurrentValueIsNotAdvertised() throws {
+        let status = try status(native: "ready", values: "[80,85,90,95]", current: 100)
+        XCTAssertEqual(status.settableLimits(at: now), [])
+    }
+
+    func testNewValuesStillRequireAReadyStatusWithACAndFreshData() throws {
+        let ready = try status(native: "ready", values: "[80,85,90,95]", current: 95)
+        let unplugged = try status(native: "ready", values: "[80,85,90,95]", power: "battery", current: 95)
+        let recovering = try status(native: "recoveryRequired", values: "[80,85,90,95]", current: 95)
+        XCTAssertEqual(ready.settableLimits(at: now.addingTimeInterval(31)), [])
+        XCTAssertEqual(unplugged.settableLimits(at: now), [])
+        XCTAssertEqual(recovering.settableLimits(at: now), [])
+    }
+
+    func testRestoreCanConfirmTheNewOriginalValuesOnlyWhenTheBackendAuthorizesIt() throws {
+        let ready = try status(native: "ready", original: "85", current: 95)
+        let recovering = try status(native: "recoveryRequired", original: "95", current: 85)
+        let conflict = try status(native: "conflict", original: "95", current: 90)
+        XCTAssertEqual(ready.restoreConfirmation(at: now)?.originalLimit, 85)
+        XCTAssertEqual(recovering.restoreConfirmation(at: now)?.originalLimit, 95)
+        XCTAssertNil(conflict.restoreConfirmation(at: now))
     }
 
     func testOlderStatusResponseKeepsTelemetryAndDisablesControls() throws {

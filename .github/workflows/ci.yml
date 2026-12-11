@@ -111,7 +111,7 @@ jobs:
           # invoke a valid set/restore/uninstall operation on hosted hardware.
           expect_status 2 set
           "$PROBE" set --help > "$check_dir/set-help"
-          grep -F '80 or 90' "$check_dir/set-help"
+          grep -Fx '  <percent>   80, 85, 90, 95' "$check_dir/set-help"
           "$PROBE" restore --help > "$check_dir/restore-help"
           "$PROBE" uninstall --help > "$check_dir/uninstall-help"
 

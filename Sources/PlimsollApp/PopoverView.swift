@@ -8,6 +8,7 @@ struct PopoverView: View {
     let delegate: PlimsollDelegate
 
     var body: some View {
+        let values = model.advertisedLimits
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("Plimsoll").font(.headline)
@@ -26,19 +27,17 @@ struct PopoverView: View {
             if let detail = model.statusDetail {
                 Text(detail).foregroundStyle(.secondary).font(.subheadline).lineLimit(2).help(detail)
             }
-            if shouldShowControl {
+            if model.writesApproved && !values.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Charge limit")
-                    LimitSegments(current: model.status?.native?.currentLimit, onCommit: { target in
+                    LimitSegments(values: values, current: model.status?.native?.currentLimit) { target in
                         Task { await model.setLimit(target) }
-                    })
+                    }
                     .frame(height: 22)
-                    .disabled(model.settableLimits != [80, 90])
+                    .disabled(model.settableLimits.isEmpty)
                     if case .setting = model.operation { ProgressView().controlSize(.small) }
-                    Text("This version offers 80% and 90% only.")
-                        .foregroundStyle(.secondary).font(.subheadline)
                 }
-            } else if !model.setupCompleted || (!model.writesApproved && model.settableLimits == [80, 90]) {
+            } else if !model.setupCompleted || (!model.writesApproved && !model.settableLimits.isEmpty) {
                 Button("Check This Mac") { delegate.showSetup() }
             }
             if model.writeNotice == .checkRequired || ["busy", "conflict"].contains(model.status?.native?.state ?? "") {
@@ -69,14 +68,6 @@ struct PopoverView: View {
         .frame(width: 280)
         .task { await model.refresh() }
     }
-
-    private var shouldShowControl: Bool {
-        guard model.writesApproved else { return false }
-        switch model.status?.native?.state {
-        case "ready", "unplugged", "busy", "conflict", "externalChange", "recoveryRequired": return true
-        default: return model.operation != nil
-        }
-    }
 }
 
 @MainActor
@@ -95,6 +86,7 @@ struct MenuBarLabel: View {
 
 @MainActor
 struct LimitSegments: NSViewRepresentable {
+    let values: [Int]
     let current: Int?
     let onCommit: (Int) -> Void
 
@@ -106,24 +98,20 @@ struct LimitSegments: NSViewRepresentable {
         @objc func changed(_ sender: NSSegmentedControl) {
             let segment = sender.selectedSegment
             sender.selectedSegment = control.selectedSegment
-            if segment == 0 { control.onCommit(80) }
-            if segment == 1 { control.onCommit(90) }
+            guard control.values.indices.contains(segment) else { return }
+            control.onCommit(control.values[segment])
         }
     }
 
     private var selectedSegment: Int {
-        switch current {
-        case 80: return 0
-        case 90: return 1
-        default: return -1
-        }
+        current.flatMap { values.firstIndex(of: $0) } ?? -1
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeNSView(context: Context) -> NSSegmentedControl {
         let control = NSSegmentedControl(
-            labels: ["80%", "90%"], trackingMode: .selectOne,
+            labels: values.map { "\($0)%" }, trackingMode: .selectOne,
             target: context.coordinator, action: #selector(Coordinator.changed(_:))
         )
         control.setAccessibilityLabel("Charge limit")
@@ -131,6 +119,12 @@ struct LimitSegments: NSViewRepresentable {
     }
 
     func updateNSView(_ control: NSSegmentedControl, context: Context) {
+        if context.coordinator.control.values != values {
+            control.segmentCount = values.count
+            for (index, value) in values.enumerated() {
+                control.setLabel("\(value)%", forSegment: index)
+            }
+        }
         context.coordinator.control = self
         control.selectedSegment = selectedSegment
         control.isEnabled = context.environment.isEnabled

@@ -8,7 +8,7 @@ struct SetupView: View {
     @ObservedObject var model: AppModel
     let delegate: PlimsollDelegate
     @State private var step = Step.welcome
-    @State private var selected = 80
+    @State private var selected: Int?
     @State private var confirmed: Int?
 
     var body: some View {
@@ -36,7 +36,6 @@ struct SetupView: View {
     private var welcome: some View {
         VStack(alignment: .leading, spacing: 12) {
             heading("Plimsoll sets the charge limit that macOS already has.")
-            Text("In this version you can choose 80% or 90%, and Plimsoll reads the result back from macOS before it says it worked.")
             Text("First it checks this Mac. The check only reads; it changes nothing.")
             Spacer()
             HStack {
@@ -97,7 +96,6 @@ struct SetupView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 9) {
                     Text("Plimsoll changes one macOS setting: the charge limit in System Settings > Battery. It does not write to the battery controller. Please know:")
-                    Text("**Two values only.** This version offers 80% and 90%. Nothing below 80%, and no one-time charge to full.")
                     Text("**Plug in to change it.** Plimsoll only changes the limit while the charger is connected.")
                     Text("**macOS can charge past your limit.** It sometimes charges to 100%, possibly to recalibrate. Plimsoll shows it when it happens; it can’t stop it.")
                     Text("**Plimsoll checks while it’s open.** It doesn’t run in the background after you quit it.")
@@ -109,7 +107,7 @@ struct SetupView: View {
             HStack {
                 back(to: .check)
                 Spacer()
-                Button("I Understand, Continue") { selected = model.settableLimits.first ?? 80; step = .choose }
+                Button("I Understand, Continue") { selected = model.settableLimits.first; step = .choose }
                     .keyboardShortcut(.defaultAction)
                     .disabled(!eligible)
             }
@@ -117,17 +115,21 @@ struct SetupView: View {
     }
 
     private var choose: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let values = model.advertisedLimits
+        let choice = selected.flatMap { values.contains($0) ? $0 : nil } ?? values.first
+        return VStack(alignment: .leading, spacing: 12) {
             heading("Choose your limit")
-            Text("80% or 90%. You can switch between them from the menu bar while the charger is connected.")
-            HStack {
-                Text("Charge limit")
-                Spacer()
-                Text("\(selected)%").monospacedDigit()
+            Text("Pick a limit from the values shown. Each one applies while your Mac is plugged in, and Plimsoll reads the setting back from macOS to confirm it.")
+            if let choice {
+                HStack {
+                    Text("Charge limit")
+                    Spacer()
+                    Text("\(choice)%").monospacedDigit()
+                }
+                LimitSegments(values: values, current: choice) { selected = $0 }
+                    .frame(height: 22)
+                    .disabled(!eligible)
             }
-            LimitSegments(current: selected) { selected = $0 }
-                .frame(height: 22)
-                .disabled(!eligible)
             if case .setting(let value) = model.operation {
                 Text("Setting \(value)% and checking with macOS…")
                 ProgressView()
@@ -145,14 +147,15 @@ struct SetupView: View {
             HStack {
                 back(to: .risk)
                 Spacer()
-                Button("Set \(selected)%") {
-                    let requested = selected
-                    Task {
-                        if await model.setLimit(requested, duringSetup: true) { confirmed = requested }
+                if let choice {
+                    Button("Set \(choice)%") {
+                        Task {
+                            if await model.setLimit(choice, duringSetup: true) { confirmed = choice }
+                        }
                     }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!eligible)
                 }
-                .keyboardShortcut(.defaultAction)
-                .disabled(!eligible)
             }
         }
     }
@@ -170,7 +173,7 @@ struct SetupView: View {
         }
     }
 
-    private var eligible: Bool { model.settableLimits == [80, 90] }
+    private var eligible: Bool { !model.settableLimits.isEmpty }
 
     private func heading(_ title: String) -> some View {
         Text(title).font(.title2).bold()

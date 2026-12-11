@@ -35,7 +35,7 @@ public struct BundledPlimsoll: PlimsollClient {
     }
 
     public func setLimit(_ percent: Int) async throws -> AppCommandResult {
-        guard percent == 80 || percent == 90 else { throw Failure.invalidArgument }
+        guard AppStatus.isAppleLimit(percent) else { throw Failure.invalidArgument }
         let data = try await run(["set", String(percent), "--json"], decodeErrorOutput: true)
         return try JSONDecoder().decode(AppCommandResult.self, from: data)
     }
