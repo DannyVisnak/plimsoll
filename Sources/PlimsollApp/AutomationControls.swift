@@ -8,6 +8,8 @@ protocol VerifiedAutomationAdapter {
     func inspect(_ status: AppStatus) async throws -> (
         ChargeAutomation.Capabilities, ChargeAutomation.Observation
     )
+    // The adapter must arbitrate with manual writers and revalidate host, AC,
+    // lease and ownership under the machine lock before doing anything.
     func execute(_ command: ChargeAutomation.Command) async -> ChargeAutomation.Outcome
 }
 
@@ -81,6 +83,7 @@ final class AutomationControls: ObservableObject {
             do {
                 state = try await store.automationState()
                 stateKnown = true
+                checkRequired = state?.outcomeUncertain == true
             } catch {
                 checkRequired = true
                 return
@@ -166,17 +169,28 @@ final class AutomationControls: ObservableObject {
             let inspection = try await adapter.inspect(status)
             guard status.sampledAt == lastStatus?.sampledAt else { return }
             capabilities = writesApproved ? inspection.0 : ChargeAutomation.Capabilities()
+            if let pending = state?.pending {
+                // A restart may leave a written operation without a receipt. Use
+                // the fresh observed state to resolve it. Never dispatch it again.
+                let reconciled = try await store.resolveAutomation(
+                    commandID: pending.id, outcome: .observed(inspection.1),
+                    now: Date(), recordEvents: historyEnabled
+                )
+                state = reconciled.state
+                checkRequired = reconciled.state.outcomeUncertain
+                return
+            }
             if request == .poll, !holdEnabled, !heatEnabled, schedule == nil, state?.requiresRecovery != true {
                 state = try await store.automationState()
                 guard state?.requiresRecovery == true else { return }
             }
 
             // The chosen and observed cap is separate from an effective temporary state.
-            let baseline = state?.topUp?.baseline ?? status.native?.currentLimit ?? 80
+            guard let baseline = state?.topUp?.baseline ?? status.chargeLimitBelowFull else { return }
             let policy = ChargePolicy(upperLimit: baseline, lowerLimit: holdEnabled ? holdLower : nil,
                                       heatPauseCelsius: heatEnabled ? Double(heatThreshold) : nil)
             let next = try await store.evaluateAutomation(
-                configuration: .init(policy: policy, departure: schedule),
+                configuration: ChargeAutomation.Configuration(policy: policy, departure: schedule),
                 capabilities: capabilities, observation: inspection.1,
                 request: request, now: Date(), recordEvents: historyEnabled
             )

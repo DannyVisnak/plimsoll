@@ -63,6 +63,18 @@ final class LocalChargingStoreTests: XCTestCase {
         XCTAssertEqual(events.map(\.kind), [.aboveLimitObserved, .powerDisconnected, .powerConnected])
     }
 
+    func testNoActiveLimitDoesNotCreateAPermanentOneHundredPercentHistoryEntry() async throws {
+        let folder = temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = LocalChargingStore(directory: folder)
+        try await store.record(status(at: 0), at: baseline)
+        let next = baseline.addingTimeInterval(1)
+        try await store.record(status(at: 1, charging: true, state: "noLimitSet", limit: 100), at: next)
+        let events = try await store.timeline(at: next)
+        XCTAssertEqual(events.map(\.kind), [.chargingStarted])
+        XCTAssertNil(events.first?.limit)
+    }
+
     func testRetentionBoundsReadbackAndClearingHistoryPreservesPresets() async throws {
         let folder = temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -115,7 +127,7 @@ final class LocalChargingStoreTests: XCTestCase {
         let request = try XCTUnwrap(prepared)
         let result = try JSONDecoder().decode(AppCommandResult.self, from: Data(#"{"result":"applied","currentLimit":95}"#.utf8))
         let unchanged = try JSONDecoder().decode(AppCommandResult.self, from: Data(#"{"result":"unchanged","currentLimit":95}"#.utf8))
-        let after = try status(at: 1, limit: 95)
+        let after = try status(at: 1, charging: true, limit: 95)
         let observedAt = baseline.addingTimeInterval(1)
         let mismatch = try await store.recordVerifiedPreset(request, result: result, status: before, at: observedAt)
         let unchangedRecorded = try await store.recordVerifiedPreset(request, result: unchanged, status: after, at: observedAt)
@@ -127,10 +139,11 @@ final class LocalChargingStoreTests: XCTestCase {
         XCTAssertFalse(unchangedRecorded)
         XCTAssertTrue(recorded)
         XCTAssertFalse(duplicate)
-        XCTAssertEqual(events.map(\.kind), [.presetApplied])
-        XCTAssertEqual(events.first?.preset, .travel)
-        XCTAssertEqual(events.first?.cause, .manualPreset)
-        XCTAssertEqual(events.first?.limit, 95)
+        XCTAssertEqual(events.map(\.kind), [.chargingStarted, .presetApplied])
+        XCTAssertEqual(events.first?.cause, .unknown)
+        XCTAssertEqual(events.last?.preset, .travel)
+        XCTAssertEqual(events.last?.cause, .manualPreset)
+        XCTAssertEqual(events.last?.limit, 95)
     }
 
     private func temporaryFolder() -> URL {

@@ -289,7 +289,7 @@ public actor LocalChargingStore {
                 status.batteryPercent.flatMap { $0 > cap ? true : nil }
             }
         case "noLimitSet":
-            aboveLimit = limit == 100 ? false : nil
+            aboveLimit = nil
         case "chargingTowardLimit", "holdingAtLimit", "belowHoldNotCharging":
             aboveLimit = limit.flatMap { cap in
                 status.batteryPercent.flatMap { $0 <= cap + 2 ? false : nil }
@@ -302,9 +302,7 @@ public actor LocalChargingStore {
     }
 
     private static func observedLimit(in status: AppStatus) -> Int? {
-        if let paired = status.native?.currentLimit, (1...100).contains(paired) { return paired }
-        if let reported = status.limit, (1...100).contains(reported) { return reported }
-        return status.state == "noLimitSet" ? 100 : nil
+        status.chargeLimitBelowFull
     }
 
     private static func events(from previous: Checkpoint?, to next: Checkpoint, battery: Int?,

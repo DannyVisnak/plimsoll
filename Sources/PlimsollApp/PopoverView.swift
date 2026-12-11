@@ -126,7 +126,8 @@ struct LimitSegments: NSViewRepresentable {
     }
 
     private var selectedSegment: Int {
-        current.flatMap { values.firstIndex(of: $0) } ?? -1
+        guard let current, current != 100 || enabled?.contains(100) == true else { return -1 }
+        return values.firstIndex(of: current) ?? -1
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
