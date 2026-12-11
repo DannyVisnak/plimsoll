@@ -532,64 +532,110 @@ final class ProbeTests: XCTestCase {
         }
     }
 
-    func testSourcesContainNoSMCWriteSelectorsOrCallsToPowerUI() throws {
+    func testProductionSourcesRestrictHardwareCallsToTheirApprovedFiles() throws {
         let sourceDirectory = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources", isDirectory: true)
         let files = try XCTUnwrap(FileManager.default.enumerator(
             at: sourceDirectory, includingPropertiesForKeys: [.isRegularFileKey]
         ))
-        let patterns = [
-            #"\b\w*(?:write_?key|key_?write|smc\w*write|write\w*smc|write\w*selector)\w*\b"#,
-            #"\bfunc\s+write\s*\(\s*(?:_\s+)?key\b"#,
-            #"\b(?:setMCLLimit|enableMCL|disableMCL|temporarilyDisableMCL|isMCLSupported|isMCLCurrentlyEnabled|getMCLLimitWithError|currentMCLLimit|currentChargeLimit)\s*\("#,
-            #"\bPowerUI\w*\s*(?:\(|\.\s*\w+\s*\()"#,
-            #"\bperform\s*\("#,
-            #"\b(?:performSelector\w*|objc_msgSend\w*|NSInvocation|unsafeBitCast|method_getImplementation|class_getMethodImplementation)\b"#,
-            #"(?<!\bself)\.\s*(?:init|alloc|allocWithZone|instancesRespond)\s*\("#,
-            #"\bIORegistryEntrySetCFPropert\w*\b"#
+        let bridge = "ChargePowerUI/PowerUI.swift"
+        let worker = "plimsoll/NativeLimitCommand.swift"
+        let rules: [(pattern: String, allowedFiles: Set<String>)] = [
+            (#"\b\w*(?:write_?key|key_?write|smc\w*write|write\w*smc|write\w*selector)\w*\b"#, []),
+            (#"\bfunc\s+write\s*\(\s*(?:_\s+)?key\b"#, []),
+            (#"\b(?:LabSMC|GuardedSMC|SMCBackend|SMCHold\w*|SMCCommands|SMCWatchdog)\b"#, []),
+            (#"\bIORegistryEntrySetCFPropert\w*\b"#, []),
+            (#"\bIOConnectCall\w*\b"#, ["ChargeHardware/SMCReader.swift"]),
+            (#"\b(?:setMCLLimit|enableMCL|disableMCL|temporarilyDisableMCL|isMCLSupported|isMCLCurrentlyEnabled|getMCLLimitWithError|currentMCLLimit|currentChargeLimit)\s*\("#, []),
+            (#"\b(?:PowerUI\w*|CheckedPowerUIMethod)\s*(?:\(|\.\s*\w+\s*\()"#, [bridge, worker]),
+            (#"\bimport\s+ChargePowerUI\b|\.\s*(?:makeClient|transactionGetters|readOnlyDiagnosticGetters|printMetadata)\s*\("#, [worker]),
+            (#"\b(?:NativeLimitControl|statusInWorker|mutateInWorker|performWrite)\s*\("#, [worker]),
+            (#"\bperform\s*\(|\b(?:performSelector\w*|objc_msgSend\w*|NSInvocation|class_getMethodImplementation)\b"#, []),
+            (#"\b(?:unsafeBitCast|method_getImplementation)\b"#, [bridge]),
+            (#"(?<!\bself)\.\s*(?:init|alloc|allocWithZone|instancesRespond)\s*\("#, [])
         ]
-        var scanned = 0
-
+        var scanned = Set<String>()
         for case let file as URL in files {
-            if file.deletingLastPathComponent().path == sourceDirectory.path,
-               ["ChargeLab", "plimsoll-lab"].contains(file.lastPathComponent) {
+            let relative = String(file.path.dropFirst(sourceDirectory.path.count + 1))
+            if ["ChargeLab", "plimsoll-lab"].contains(relative) {
                 files.skipDescendants()
                 continue
             }
-            guard try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { continue }
+            guard file.pathExtension == "swift",
+                  try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { continue }
             let source = try String(contentsOf: file, encoding: .utf8)
-            scanned += 1
-            for pattern in patterns {
+            scanned.insert(relative)
+            for (pattern, allowedFiles) in rules where !allowedFiles.contains(relative) {
                 XCTAssertNil(
                     source.range(of: pattern, options: [.regularExpression, .caseInsensitive]),
-                    "Disallowed source pattern \(pattern) in \(file.lastPathComponent)"
+                    "Disallowed source pattern \(pattern) in \(relative)"
                 )
             }
         }
-
-        XCTAssertGreaterThan(scanned, 0)
+        XCTAssertTrue(scanned.isSuperset(of: [
+            bridge, worker, "ChargeHardware/SMCReader.swift", "ChargeHardware/PrivatePresenceCheck.swift",
+            "plimsoll/main.swift", "PlimsollPresentation/PlimsollClient.swift", "PlimsollApp/PlimsollApp.swift"
+        ]))
     }
 
-    func testPlimsollSourcesDoNotReferenceTheLab() throws {
+    func testPlimsollSourcesDoNotInvokeTheLabExecutable() throws {
         let directory = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources", isDirectory: true)
-            .appendingPathComponent("plimsoll", isDirectory: true)
-        let files = try XCTUnwrap(FileManager.default.enumerator(
-            at: directory, includingPropertiesForKeys: [.isRegularFileKey]
-        ))
-        var scanned = 0
-        let labReference = #"ChargeLab|plimsoll[-_]lab|smc-(?:read|hold|restore)|mcl-(?:info|read|set|restore)"#
-        for case let file as URL in files {
-            guard try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { continue }
-            let source = try String(contentsOf: file, encoding: .utf8)
-            XCTAssertNil(
-                source.range(of: labReference, options: [.regularExpression, .caseInsensitive]),
-                "Lab reference in \(file.lastPathComponent)"
-            )
-            scanned += 1
+        let labReference = #"plimsoll[-_]lab|smc-(?:read|hold|restore)|mcl-(?:info|read|set|restore)"#
+        for module in ["plimsoll", "PlimsollApp", "PlimsollPresentation"] {
+            let files = try XCTUnwrap(FileManager.default.enumerator(
+                at: directory.appendingPathComponent(module), includingPropertiesForKeys: [.isRegularFileKey]
+            ))
+            var scanned = 0
+            for case let file as URL in files {
+                guard file.pathExtension == "swift",
+                      try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { continue }
+                let source = try String(contentsOf: file, encoding: .utf8)
+                XCTAssertNil(
+                    source.range(of: labReference, options: [.regularExpression, .caseInsensitive]),
+                    "Lab executable or command reference in \(module)/\(file.lastPathComponent)"
+                )
+                scanned += 1
+            }
+            XCTAssertGreaterThan(scanned, 0, module)
         }
-        XCTAssertGreaterThan(scanned, 0)
+    }
+
+    func testProductionCLIDispatchesOnlyTheExpectedOperationsToTheNativeWorker() throws {
+        let sources = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/plimsoll", isDirectory: true)
+        let main = try String(contentsOf: sources.appendingPathComponent("main.swift"), encoding: .utf8)
+        let worker = try String(contentsOf: sources.appendingPathComponent("NativeLimitCommand.swift"), encoding: .utf8)
+        let callPattern = try NSRegularExpression(pattern: #"\bNativeLimitCommand\s*\.\s*(\w+)\s*\("#)
+        let calls = callPattern.matches(in: main, range: NSRange(main.startIndex..., in: main)).compactMap { match in
+            Range(match.range(at: 1), in: main).map { String(main[$0]) }
+        }
+        XCTAssertEqual(calls, ["output", "runWorkerIfRequested", "status", "set", "restore"])
+        let dispatchRules = [
+            #"if try NativeLimitCommand\.runWorkerIfRequested\(arguments\) \{ exit\(0\) \}\s+switch try ProbeOptions\(arguments\)"#,
+            #"case \.status\(let json\):\s+let native = json \? NativeLimitCommand\.status\(\) : nil"#,
+            #"case \.set\(let target, let json\):\s+exit\(try emit\(NativeLimitCommand\.set\(target\), json: json\)\)"#,
+            #"case \.restore\(let json(?:, let revision)?\), \.uninstall\(let json(?:, let revision)?\):\s+exit\(try emit\(NativeLimitCommand\.restore\((?:revision: revision)?\), json: json\)\)"#,
+            #"case \.doctor\(let json, let outputPath\):\s+let data = try CapabilityProbe\(\)\.render\(json: json\)"#
+        ]
+        for pattern in dispatchRules {
+            XCTAssertNotNil(main.range(of: pattern, options: .regularExpression), pattern)
+        }
+        let workerRules = [
+            #"runChild\(\.status,"#,
+            #"runChild\(\.set\(target\),"#,
+            #"runChild\(\.restore(?:\([^)]*\))?,"#,
+            #"guard arguments\.first == workerFlag else \{ return false \}"#,
+            #"case \["status"\]:\s+try output\(statusInWorker\(\)\)"#,
+            #"guard let executable = runningExecutable\(\) else \{ return nil \}"#,
+            #"process\.executableURL = executable\s+process\.arguments = request\.arguments"#,
+            #"\b_NSGetExecutablePath\("#
+        ]
+        for pattern in workerRules {
+            XCTAssertNotNil(worker.range(of: pattern, options: .regularExpression), pattern)
+        }
     }
 }

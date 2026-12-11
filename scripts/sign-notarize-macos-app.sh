@@ -2,21 +2,35 @@
 set -euo pipefail
 
 app="${1:-dist/Plimsoll.app}"
+output="${2:-dist/signed}"
 : "${DEVELOPER_ID_APPLICATION:?Set to the Developer ID Application signing identity name or SHA-1 fingerprint}"
 : "${NOTARY_PROFILE:?Set to the notarytool keychain profile name (credentials stay in Keychain)}"
 [[ "$(uname -s)" == Darwin ]] || { echo "signing/notarization requires macOS and Xcode tools" >&2; exit 1; }
 [[ -d "$app" ]] || { echo "app bundle not found: $app" >&2; exit 1; }
+[[ ! -e "$output" && ! -L "$output" ]] || { echo "output already exists: $output" >&2; exit 1; }
 
+parent="$(dirname "$output")"
+[[ -d "$parent" ]] || { echo "output parent not found: $parent" >&2; exit 1; }
+stage="$(mktemp -d "$parent/.plimsoll-signing.XXXXXX")"
+trap 'rm -rf -- "$stage"' EXIT
+
+signed_app="$stage/Plimsoll.app"
+submission="$stage/submission.zip"
+archive="$stage/Plimsoll-macos-arm64.zip"
+ditto "$app" "$signed_app"
 for name in plimsoll PlimsollApp; do
-  codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID_APPLICATION" "$app/Contents/MacOS/$name"
+  codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID_APPLICATION" "$signed_app/Contents/MacOS/$name"
 done
-codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID_APPLICATION" "$app"
-codesign --verify --deep --strict --verbose=2 "$app"
-ditto -c -k --sequesterRsrc --keepParent "$app" "${app%/*}/Plimsoll-macos-arm64.zip"
-xcrun notarytool submit "${app%/*}/Plimsoll-macos-arm64.zip" --keychain-profile "$NOTARY_PROFILE" --wait
-xcrun stapler staple "$app"
-xcrun stapler validate "$app"
-codesign --verify --deep --strict --verbose=2 "$app"
-ditto -c -k --sequesterRsrc --keepParent "$app" "${app%/*}/Plimsoll-macos-arm64.zip"
-(cd "${app%/*}" && shasum -a 256 Plimsoll-macos-arm64.zip > SHA256SUMS)
-echo "Developer ID signature and notarization ticket verified for $app"
+codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID_APPLICATION" "$signed_app"
+codesign --verify --deep --strict --verbose=2 "$signed_app"
+ditto -c -k --sequesterRsrc --keepParent "$signed_app" "$submission"
+xcrun notarytool submit "$submission" --keychain-profile "$NOTARY_PROFILE" --wait
+xcrun stapler staple "$signed_app"
+xcrun stapler validate "$signed_app"
+codesign --verify --deep --strict --verbose=2 "$signed_app"
+spctl --assess --type execute --verbose=2 "$signed_app"
+ditto -c -k --sequesterRsrc --keepParent "$signed_app" "$archive"
+(cd "$stage" && shasum -a 256 Plimsoll-macos-arm64.zip > SHA256SUMS)
+mkdir "$output"
+mv "$signed_app" "$archive" "$stage/SHA256SUMS" "$output"
+echo "Developer ID signature and notarization ticket verified for $output/Plimsoll.app"
