@@ -1,3 +1,4 @@
+import ChargePowerUI
 import ChargeCore
 import ChargeHardware
 import ChargeLab

@@ -10,11 +10,11 @@ import ObjectiveC
 private typealias ObjCResult = Unmanaged<AnyObject>?
 private typealias ErrorOut = AutoreleasingUnsafeMutablePointer<NSError?>
 
-struct CheckedPowerUIMethod {
+package struct CheckedPowerUIMethod {
     let kind: MCLSelector
     let selector: Selector
     let implementation: IMP
-    let signature: String
+    package let signature: String
 
     fileprivate init(kind: MCLSelector, selector: Selector, implementation: IMP, signature: String) {
         self.kind = kind
@@ -24,13 +24,13 @@ struct CheckedPowerUIMethod {
     }
 }
 
-struct PowerUIGetters {
-    let supported: CheckedPowerUIMethod
-    let enabled: CheckedPowerUIMethod
-    let limit: CheckedPowerUIMethod
+package struct PowerUIGetters {
+    package let supported: CheckedPowerUIMethod
+    package let enabled: CheckedPowerUIMethod
+    package let limit: CheckedPowerUIMethod
 }
 
-struct PowerUI {
+package struct PowerUI {
     private struct ListedMethod {
         let method: Method
         let encoding: String?
@@ -47,7 +47,7 @@ struct PowerUI {
     private let cls: AnyClass?
     private let instanceMethods: [String: [ListedMethod]]
 
-    init() {
+    package init() {
         // Keep the framework loaded for the life of this short-lived process.
         frameworkLoaded = dlopen(Self.frameworkPath, RTLD_LAZY | RTLD_LOCAL) != nil
         let clientClass: AnyClass? = frameworkLoaded ? objc_lookUpClass(Self.className) : nil
@@ -55,7 +55,7 @@ struct PowerUI {
         instanceMethods = Self.methods(on: clientClass)
     }
 
-    func printMetadata() {
+    package func printMetadata() {
         print("PowerUI framework loaded: \(frameworkLoaded).")
         print("\(Self.className) present: \(cls != nil).")
         for selector in Self.inspected {
@@ -70,7 +70,7 @@ struct PowerUI {
         )
     }
 
-    func readOnlyDiagnosticGetters() throws -> PowerUIGetters {
+    package func readOnlyDiagnosticGetters() throws -> PowerUIGetters {
         let enabled: CheckedPowerUIMethod
         do {
             enabled = try require(.isEnabled)
@@ -87,7 +87,7 @@ struct PowerUI {
         return PowerUIGetters(supported: try require(.isSupported), enabled: enabled, limit: try require(.getLimit))
     }
 
-    func transactionGetters() throws -> PowerUIGetters {
+    package func transactionGetters() throws -> PowerUIGetters {
         do {
             return try getters()
         } catch {
@@ -106,13 +106,15 @@ struct PowerUI {
         }
     }
 
-    func require(_ selector: MCLSelector) throws -> CheckedPowerUIMethod {
+    package func require(_ selector: MCLSelector) throws -> CheckedPowerUIMethod {
         try Self.checked(selector, methods: instanceMethods)
     }
 
-    func makeClient() throws -> PowerUIClient {
+    package func makeClient(
+        name: String = "plimsoll-lab", diagnostic: (String) -> Void = labError
+    ) throws -> PowerUIClient {
         guard let cls = cls, Self.isNSObjectSubclass(cls) else {
-            for line in initializerLines() { labError(line) }
+            for line in initializerLines() { diagnostic(line) }
             throw LabFailure("\(Self.className) is unavailable or has no NSObject ancestry.", status: 6)
         }
 
@@ -125,7 +127,7 @@ struct PowerUI {
             initializer = try require(name)
             allocation = try Self.checked(.alloc, methods: Self.methods(on: object_getClass(cls)))
         } catch {
-            for line in initializerLines() { labError(line) }
+            for line in initializerLines() { diagnostic(line) }
             throw error
         }
 
@@ -139,7 +141,7 @@ struct PowerUI {
         if initializer.kind == .namedInit {
             typealias NamedInit = @convention(c) (AnyObject, Selector, NSString) -> ObjCResult
             let initialize = unsafeBitCast(initializer.implementation, to: NamedInit.self)
-            result = initialize(allocated.takeUnretainedValue(), initializer.selector, "plimsoll-lab" as NSString)
+            result = initialize(allocated.takeUnretainedValue(), initializer.selector, name as NSString)
         } else {
             typealias PlainInit = @convention(c) (AnyObject, Selector) -> ObjCResult
             let initialize = unsafeBitCast(initializer.implementation, to: PlainInit.self)
@@ -231,10 +233,10 @@ private enum ObservedUnsignedMCLHost {
     }
 }
 
-struct PowerUIClient {
+package struct PowerUIClient {
     fileprivate let object: AnyObject
 
-    func isSupported(_ method: CheckedPowerUIMethod) throws -> Bool {
+    package func isSupported(_ method: CheckedPowerUIMethod) throws -> Bool {
         switch method.signature {
         case "B@:":
             typealias Call = @convention(c) (AnyObject, Selector) -> Bool
@@ -247,11 +249,11 @@ struct PowerUIClient {
         }
     }
 
-    func isEnabled(_ method: CheckedPowerUIMethod) throws -> Bool {
+    package func isEnabled(_ method: CheckedPowerUIMethod) throws -> Bool {
         try invokeWithError(method, permitsVoid: false)
     }
 
-    func enabledRawUInt64(_ method: CheckedPowerUIMethod) throws -> UInt64 {
+    package func enabledRawUInt64(_ method: CheckedPowerUIMethod) throws -> UInt64 {
         guard method.kind == .isEnabled, method.signature == "Q@:^@" else { throw rejected(method) }
         typealias Call = @convention(c) (AnyObject, Selector, ErrorOut) -> UInt64
         var error: NSError?
@@ -260,13 +262,13 @@ struct PowerUIClient {
         return value
     }
 
-    func disable(_ method: CheckedPowerUIMethod) throws {
+    package func disable(_ method: CheckedPowerUIMethod) throws {
         guard try invokeWithError(method, permitsVoid: true) else {
             throw LabFailure("PowerUI \(method.kind.rawValue) returned false.")
         }
     }
 
-    func limit(_ method: CheckedPowerUIMethod) throws -> Int? {
+    package func limit(_ method: CheckedPowerUIMethod) throws -> Int? {
         let imp = method.implementation
         let selector = method.selector
         var error: NSError?
@@ -315,7 +317,7 @@ struct PowerUIClient {
         return result
     }
 
-    func setLimit(_ percent: Int, method: CheckedPowerUIMethod) throws {
+    package func setLimit(_ percent: Int, method: CheckedPowerUIMethod) throws {
         guard LabCommand.limitPercent.contains(percent) else { throw LabUsageError.invalidPercent }
         let imp = method.implementation
         let selector = method.selector

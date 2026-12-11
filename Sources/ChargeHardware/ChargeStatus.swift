@@ -26,14 +26,19 @@ package struct ChargeStatus {
         ChargeStatus(battery: BatteryReader().read(), reading: readLimit())
     }
 
-    package static func render(json: Bool) throws -> Data {
+    package static func render(
+        json: Bool, nativeLimit: PropertyValue? = nil, conflictingApps: [String]? = nil
+    ) throws -> Data {
         let properties = BatteryReader().registryProperties()
         let status = ChargeStatus(
             battery: BatteryReader.snapshot(from: properties, timestamp: Date()), reading: readLimit()
         )
         if json {
             let redactor = ProbeEnvironment.redactor(profile: [:], battery: properties ?? [:])
-            return try status.json(redactor: redactor)
+            return try status.json(
+                redactor: redactor, properties: properties ?? [:], nativeLimit: nativeLimit,
+                machine: ProbeEnvironment.machine(profile: [:]), conflictingApps: conflictingApps
+            )
         }
         return Data(status.text.utf8)
     }
@@ -83,7 +88,10 @@ package struct ChargeStatus {
         return lines.joined(separator: "\n") + "\n"
     }
 
-    func json(redactor: Redactor) throws -> Data {
+    func json(
+        redactor: Redactor, properties: [String: Any] = [:], nativeLimit: PropertyValue? = nil,
+        machine: MachineInfo? = nil, conflictingApps: [String]? = nil
+    ) throws -> Data {
         let state: (name: String, reason: HoldAssessment.UnknownReason?)
         switch sample.state {
         case .noLimitSet: state = ("noLimitSet", nil)
@@ -106,6 +114,23 @@ package struct ChargeStatus {
             "stateLine": .string(stateLine),
             "note": .string(Self.limitNote)
         ]
+        let telemetry = [
+            "displayedPercent": BatteryReader.displayedPercent(from: properties),
+            "hardwarePercent": BatteryReader.hardwarePercent(from: properties),
+            "adapterWatts": battery?.adapterWatts,
+            "cycleCount": battery?.cycleCount,
+            "designCapacity": battery?.designCapacity,
+            "maxCapacity": battery?.maxCapacity
+        ]
+        for (key, value) in telemetry {
+            if let value = value { fields[key] = .integer(Int64(value)) }
+        }
+        if let temperature = battery?.temperatureCelsius { fields["temperatureCelsius"] = .number(temperature) }
+        if let nativeLimit = nativeLimit { fields["native"] = nativeLimit }
+        if let model = machine?.modelIdentifier { fields["modelIdentifier"] = .string(model) }
+        if let version = machine?.macOSVersion { fields["macOSVersion"] = .string(version) }
+        if let build = machine?.macOSBuild { fields["macOSBuild"] = .string(build) }
+        if let apps = conflictingApps { fields["conflictingApps"] = .array(apps.map(PropertyValue.string)) }
         if let reason = state.reason { fields["unknownReason"] = .string(reason.rawValue) }
         if sample.state == .chargingPastLimit { fields["detail"] = .string(Self.recalibrationNote) }
         return try ReportRendering.jsonLine(fields, redactor: redactor)

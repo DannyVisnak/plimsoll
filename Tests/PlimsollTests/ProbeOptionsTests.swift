@@ -36,9 +36,15 @@ final class ProbeOptionsTests: XCTestCase {
         }
     }
 
-    func testRemainingUnavailableCommandsKeepTheirContract() throws {
-        for command in ["set", "full", "restore", "uninstall"] {
-            XCTAssertEqual(try ProbeOptions([command]), .unavailable(command))
+    func testNativeCommandsParseAndRejectUnknownFlags() throws {
+        XCTAssertEqual(try ProbeOptions(["set", "90", "--json"]), .set(percent: 90, json: true))
+        XCTAssertEqual(try ProbeOptions(["set", "80"]), .set(percent: 80, json: false))
+        XCTAssertEqual(try ProbeOptions(["restore", "--json"]), .restore(json: true))
+        XCTAssertEqual(try ProbeOptions(["uninstall", "--json"]), .uninstall(json: true))
+        XCTAssertEqual(try ProbeOptions(["full"]), .unavailable("full"))
+        for arguments in [["set"], ["set", "80", "--json", "--json"], ["set", "x"],
+                          ["restore", "--yes"], ["uninstall", "--bad"]] {
+            XCTAssertThrowsError(try ProbeOptions(arguments))
         }
     }
 

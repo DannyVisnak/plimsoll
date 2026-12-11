@@ -148,6 +148,12 @@ public struct CapabilityProbe {
         return name
     }
 
+    package static func runningChargeTools() -> [String]? {
+        let processes = ReadOnlyProcess.run("/bin/ps", ["-axo", "comm="])
+        guard processes.exitCode == 0 else { return nil }
+        return conflictNames(processList: processes.stdout, launchFileNames: [])
+    }
+
     private static func findConflicts() -> [String] {
         let manager = FileManager.default
         let processList = ReadOnlyProcess.run("/bin/ps", ["-axo", "comm="])

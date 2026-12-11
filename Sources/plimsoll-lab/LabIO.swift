@@ -1,24 +1,7 @@
+import ChargePowerUI
 import Darwin
 import Foundation
 import MachO
-
-struct LabFailure: LocalizedError {
-    let message: String
-    let status: Int32
-
-    init(_ message: String, status: Int32 = 4) {
-        self.message = message
-        self.status = status
-    }
-
-    var errorDescription: String? { message }
-}
-
-func labError(_ message: String) {
-    // Refusals and errors are reported on one line, including OS-provided details.
-    let line = message.split(whereSeparator: \.isNewline).joined(separator: " ")
-    fputs(line + "\n", stderr)
-}
 
 func show<T: Encodable>(_ value: T, json: Bool, text: () -> String) throws {
     if json {

@@ -8,7 +8,13 @@ enum ProbeOptions: Equatable {
     case doctor(json: Bool, outputPath: String?)
     case status(json: Bool)
     case watch(interval: Int, logPath: String?, notify: Bool, once: Bool)
+    case set(percent: Int, json: Bool)
+    case restore(json: Bool)
+    case uninstall(json: Bool)
     case help
+    case setHelp
+    case restoreHelp
+    case uninstallHelp
     case doctorHelp
     case statusHelp
     case watchHelp
@@ -25,6 +31,16 @@ enum ProbeOptions: Equatable {
             self = .statusHelp
         case ["watch", "--help"], ["watch", "-h"], ["help", "watch"]:
             self = .watchHelp
+        case ["set", "--help"], ["set", "-h"], ["help", "set"]:
+            self = .setHelp
+        case ["restore", "--help"], ["restore", "-h"], ["help", "restore"]:
+            self = .restoreHelp
+        case ["restore"], ["restore", "--json"]:
+            self = .restore(json: arguments.count == 2)
+        case ["uninstall", "--help"], ["uninstall", "-h"], ["help", "uninstall"]:
+            self = .uninstallHelp
+        case ["uninstall"], ["uninstall", "--json"]:
+            self = .uninstall(json: arguments.count == 2)
         case ["--version"]:
             self = .version
         case ["status"]:
@@ -34,7 +50,13 @@ enum ProbeOptions: Equatable {
         default:
             guard let command = arguments.first else { throw ArgumentError.invalid }
             switch command {
-            case "set", "full", "restore", "uninstall":
+            case "set":
+                guard arguments.count == 2 || (arguments.count == 3 && arguments[2] == "--json"),
+                      let percent = Int(arguments[1]), String(percent) == arguments[1] else {
+                    throw ArgumentError.invalid
+                }
+                self = .set(percent: percent, json: arguments.count == 3)
+            case "full":
                 self = .unavailable(command)
             case "doctor":
                 self = try Self.parseDoctor(arguments)

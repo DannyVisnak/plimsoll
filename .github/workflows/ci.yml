@@ -10,6 +10,25 @@ defaults:
     shell: bash
 
 jobs:
+  package-macos-app:
+    # Keep packaging isolated from hardware diagnostics: only --help/version are run.
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift --version
+      - name: Build arm64 app and bundled CLI (unsigned CI artifact)
+        run: scripts/package-macos-app.sh --output dist --version 0.1.0 --build-number "$GITHUB_RUN_NUMBER"
+      - name: Verify app bundle without launching the hardware-facing app
+        run: scripts/verify-macos-app.sh dist/Plimsoll.app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Plimsoll-macos-arm64-unsigned
+          path: |
+            dist/Plimsoll-macos-arm64.zip
+            dist/SHA256SUMS
+          retention-days: 7
+
   build:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
@@ -88,16 +107,24 @@ jobs:
           expect_status 2 watch --log --once
           expect_status 2 watch --once --once
 
-          for command in set full restore uninstall; do
-            if grep -Eq "^  ${command}([[:space:]]|$)" "$check_dir/help"; then
-              printf 'Unavailable command listed in help: %s\n' "$command" >&2
-              exit 1
-            fi
-            expect_status 3 "$command"
-            test ! -s "$check_dir/stdout"
-            printf "%s: '%s' is not available in this build yet.\n" "${PROBE##*/}" "$command" |
-              cmp - "$check_dir/stderr"
-          done
+          # Mutators are validated only through help/argument parsing. Never
+          # invoke a valid set/restore/uninstall operation on hosted hardware.
+          expect_status 2 set
+          "$PROBE" set --help > "$check_dir/set-help"
+          grep -F '80|90' "$check_dir/set-help"
+          "$PROBE" restore --help > "$check_dir/restore-help"
+          "$PROBE" uninstall --help > "$check_dir/uninstall-help"
+
+          # This command remains unavailable; its error path performs no writes.
+          command=full
+          if grep -Eq "^  ${command}([[:space:]]|$)" "$check_dir/help"; then
+            printf 'Unavailable command listed in help: %s\n' "$command" >&2
+            exit 1
+          fi
+          expect_status 3 "$command"
+          test ! -s "$check_dir/stdout"
+          printf "%s: '%s' is not available in this build yet.\n" "${PROBE##*/}" "$command" |
+            cmp - "$check_dir/stderr"
 
       - name: Smoke test status on the VM
         env:

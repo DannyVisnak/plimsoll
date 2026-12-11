@@ -1,0 +1,257 @@
+import AppKit
+import Foundation
+import PlimsollPresentation
+import ServiceManagement
+import SwiftUI
+
+@MainActor
+final class AppModel: ObservableObject {
+    enum Operation: Equatable {
+        case setting(Int)
+        case restoring
+        case removing
+    }
+
+    enum WriteNotice: Equatable {
+        case setFailed(Int, Int?)
+        case setConfirmed(Int)
+        case checkRequired
+        case restoreFailed
+        case removeUnconfirmed
+        case removeLoginFailed
+        case restored(Int)
+    }
+
+    @Published private(set) var status: AppStatus?
+    @Published private(set) var operation: Operation?
+    @Published private(set) var writeNotice: WriteNotice?
+    @Published private(set) var showPercent: Bool
+    @Published private(set) var hardwarePercent: Bool
+    @Published private(set) var loginStatus: SMAppService.Status = .notRegistered
+    @Published private(set) var loginFailed = false
+    @Published private(set) var setupCompleted: Bool
+    @Published private(set) var writesApproved: Bool
+    @Published private(set) var doctorOutput: String?
+    @Published private(set) var doctorIsRunning = false
+    @Published private(set) var statusCopyFailed = false
+    @Published private(set) var doctorSaveFailed = false
+
+    private let client: any PlimsollClient
+    private let defaults: UserDefaults
+    private var statusRead: Task<AppStatus?, Never>?
+    private var confirmationID = UUID()
+    private var skipQuitConfirmation: Bool
+
+    init(client: any PlimsollClient = BundledPlimsoll(), defaults: UserDefaults = .standard) {
+        self.client = client
+        self.defaults = defaults
+        showPercent = defaults.bool(forKey: "showPercent")
+        hardwarePercent = defaults.bool(forKey: "hardwarePercent")
+        setupCompleted = defaults.bool(forKey: "setupCompleted")
+        writesApproved = defaults.bool(forKey: "writesApproved")
+        skipQuitConfirmation = defaults.bool(forKey: "skipQuitConfirmation")
+    }
+
+    var currentPercent: String? {
+        let preferred = hardwarePercent ? status?.hardwarePercent : status?.displayedPercent
+        return (preferred ?? status?.batteryPercent).map { "\($0)%" }
+    }
+
+    var shouldConfirmQuit: Bool {
+        !skipQuitConfirmation && (status?.statusLimitForQuit != nil || status?.native?.hasRecoveryRecord == true)
+    }
+
+    var settableLimits: [Int] {
+        guard operation == nil, writeNotice != .checkRequired else { return [] }
+        return status?.settableLimits(at: Date()) ?? []
+    }
+
+    var canRestore: Bool {
+        guard operation == nil, writeNotice != .checkRequired else { return false }
+        return status?.canRestore(at: Date()) == true
+    }
+
+    var canRemove: Bool {
+        guard operation == nil, writeNotice != .checkRequired, writeNotice != .removeUnconfirmed else { return false }
+        return status?.canRemove(at: Date()) == true
+    }
+
+    func startStatusOnly() {
+        setupCompleted = true
+        defaults.set(true, forKey: "setupCompleted")
+    }
+
+    func refresh(reconcile: Bool = false) async {
+        guard operation == nil else { return }
+        let next = await readStatus()
+        guard operation == nil else { return }
+        let stable = ["ready", "recoveryRequired"].contains(next?.native?.state ?? "") && next?.native?.currentLimit != nil
+        let canReconcileRemoval = writeNotice == .removeUnconfirmed && next?.native?.hasRecoveryRecord == false
+        if reconcile && (stable || canReconcileRemoval) { writeNotice = nil }
+        status = next
+    }
+
+    private func readStatus() async -> AppStatus? {
+        if let statusRead { return await statusRead.value }
+        let pending = Task { [client] in try? await client.status() }
+        statusRead = pending
+        let next = await pending.value
+        statusRead = nil
+        return next
+    }
+
+    @discardableResult
+    func setLimit(_ percent: Int, duringSetup: Bool = false) async -> Bool {
+        guard (duringSetup || writesApproved), settableLimits.contains(percent) else { return false }
+        operation = .setting(percent)
+        writeNotice = nil
+        let verified = await readStatus()
+        guard verified?.settableLimits(at: Date()).contains(percent) == true else {
+            status = verified
+            operation = nil
+            writeNotice = .setFailed(percent, verified?.native?.currentLimit)
+            return false
+        }
+        let result = try? await client.setLimit(percent)
+        status = try? await client.status()
+        operation = nil
+        let confirmed = result?.confirmsSet(percent) == true && status?.native?.currentLimit == percent
+        guard confirmed else {
+            writeNotice = (result == nil || result?.result == "notConfirmed" || result?.confirmsSet(percent) == true)
+                ? .checkRequired : .setFailed(percent, status?.native?.currentLimit)
+            return false
+        }
+        let confirmation = UUID()
+        confirmationID = confirmation
+        writeNotice = .setConfirmed(percent)
+        Task {
+            try? await Task.sleep(for: .seconds(3))
+            if confirmationID == confirmation, writeNotice == .setConfirmed(percent) { writeNotice = nil }
+        }
+        if duringSetup {
+            writesApproved = true
+            defaults.set(true, forKey: "writesApproved")
+            startStatusOnly()
+        }
+        return true
+    }
+
+    @discardableResult
+    func restore(expectedOriginal original: Int) async -> Bool {
+        guard canRestore, status?.native?.originalLimit == original else { return false }
+        operation = .restoring
+        defer { operation = nil }
+        writeNotice = nil
+        let verified = await readStatus()
+        guard verified?.canRestore(at: Date()) == true, verified?.native?.originalLimit == original else {
+            status = verified
+            writeNotice = .restoreFailed
+            return false
+        }
+        let result = try? await client.restore()
+        let next = try? await client.status()
+        status = next
+        switch result?.restoreOutcome(original: original) ?? .unconfirmed {
+        case .restored(let limit) where next?.native?.currentLimit == limit && next?.native?.hasRecoveryRecord == false:
+            writeNotice = .restored(limit)
+        default:
+            writeNotice = (result == nil || result?.result == "notConfirmed") ? .checkRequired : .restoreFailed
+            return false
+        }
+        return true
+    }
+
+    func remove(expectedOriginal original: Int?) async -> Bool {
+        guard canRemove, status?.native?.originalLimit == original else { return false }
+        operation = .removing
+        defer { operation = nil }
+        writeNotice = nil
+        let verified = await readStatus()
+        guard verified?.canRemove(at: Date()) == true, verified?.native?.originalLimit == original else {
+            status = verified
+            writeNotice = .removeUnconfirmed
+            return false
+        }
+        let result = try? await client.uninstall()
+        let next = try? await client.status()
+        status = next
+        guard result?.confirmsRemoval(original: original, status: next) == true else {
+            writeNotice = .removeUnconfirmed
+            return false
+        }
+        readLoginStatus()
+        if loginStatus == .enabled || loginStatus == .requiresApproval {
+            setOpenAtLogin(false)
+            guard !loginFailed, loginStatus != .enabled, loginStatus != .requiresApproval else {
+                writeNotice = .removeLoginFailed
+                return false
+            }
+        }
+        let ownKeys = ["showPercent", "hardwarePercent", "setupCompleted", "writesApproved", "skipQuitConfirmation"]
+        for key in ownKeys { defaults.removeObject(forKey: key) }
+        return true
+    }
+
+    func copyStatus() async {
+        guard let statusText = try? await client.statusText() else {
+            statusCopyFailed = true
+            return
+        }
+        NSPasteboard.general.clearContents()
+        statusCopyFailed = !NSPasteboard.general.setString(statusText, forType: .string)
+    }
+
+    func runDoctor() async {
+        guard !doctorIsRunning else { return }
+        doctorIsRunning = true
+        doctorOutput = nil
+        doctorOutput = try? await client.doctorText()
+        doctorIsRunning = false
+    }
+
+    func saveDoctor(to url: URL) async {
+        guard !doctorIsRunning else { return }
+        doctorIsRunning = true
+        doctorSaveFailed = false
+        defer { doctorIsRunning = false }
+        do {
+            let report = try await client.doctorText()
+            try report.write(to: url, atomically: true, encoding: .utf8)
+        } catch { doctorSaveFailed = true }
+    }
+
+    func setShowPercent(_ value: Bool) {
+        showPercent = value
+        defaults.set(value, forKey: "showPercent")
+    }
+
+    func setHardwarePercent(_ value: Bool) {
+        hardwarePercent = value
+        defaults.set(value, forKey: "hardwarePercent")
+    }
+
+    func setSkipQuitConfirmation(_ value: Bool) {
+        skipQuitConfirmation = value
+        defaults.set(value, forKey: "skipQuitConfirmation")
+    }
+
+    func readLoginStatus() {
+        loginStatus = SMAppService.mainApp.status
+    }
+
+    func setOpenAtLogin(_ value: Bool) {
+        loginFailed = false
+        do {
+            if value { try SMAppService.mainApp.register() }
+            else { try SMAppService.mainApp.unregister() }
+        } catch { loginFailed = true }
+        readLoginStatus()
+    }
+}
+
+extension AppStatus {
+    var statusLimitForQuit: Int? {
+        guard let value = native?.currentLimit ?? limit, value < 100 else { return nil }
+        return value
+    }
+}

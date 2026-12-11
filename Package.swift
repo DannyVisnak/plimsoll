@@ -12,24 +12,29 @@ let package = Package(
         .library(name: "ChargeHardware", targets: ["ChargeHardware"]),
         .library(name: "ChargeLab", targets: ["ChargeLab"]),
         .executable(name: executableName, targets: [executableName]),
+        .executable(name: "PlimsollApp", targets: ["PlimsollApp"]),
         .executable(name: "plimsoll-lab", targets: ["plimsoll-lab"])
     ],
     targets: [
         .target(name: "ChargeCore"),
         .target(name: "ChargeHardware", dependencies: ["ChargeCore"]),
         .target(name: "ChargeLab"),
+        .target(name: "ChargePowerUI", dependencies: ["ChargeHardware", "ChargeLab"]),
         .executableTarget(
             name: executableName,
-            dependencies: ["ChargeCore", "ChargeHardware"]
+            dependencies: ["ChargeCore", "ChargeHardware", "ChargeLab", "ChargePowerUI"]
         ),
         .executableTarget(
             name: "plimsoll-lab",
-            dependencies: ["ChargeCore", "ChargeHardware", "ChargeLab"]
+            dependencies: ["ChargeCore", "ChargeHardware", "ChargeLab", "ChargePowerUI"]
         ),
+        .target(name: "PlimsollPresentation"),
+        .executableTarget(name: "PlimsollApp", dependencies: ["PlimsollPresentation"]),
+        .testTarget(name: "PlimsollPresentationTests", dependencies: ["PlimsollPresentation"]),
         .testTarget(name: "ChargeCoreTests", dependencies: ["ChargeCore"]),
         .testTarget(name: "ChargeHardwareTests", dependencies: ["ChargeCore", "ChargeHardware"]),
         .testTarget(name: "ChargeLabTests", dependencies: ["ChargeLab"]),
-        .testTarget(name: "PlimsollTests", dependencies: [.byName(name: executableName)])
+        .testTarget(name: "PlimsollTests", dependencies: [.byName(name: executableName), "ChargeCore", "ChargeLab"])
     ],
     swiftLanguageVersions: [.v5]
 )
