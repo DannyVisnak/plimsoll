@@ -125,7 +125,8 @@ final class LabTests: XCTestCase {
             3, supported: true, limit: 100, pmset: .noLimit
         ), false)
 
-        for (raw, supported, limit, pmset) in [
+        typealias InvalidObservedState = (raw: UInt64, supported: Bool, limit: Int?, pmset: MCLPMSet)
+        let invalidValues: [InvalidObservedState] = [
             (UInt64(1), true, Optional(80), MCLPMSet.entries([80, 80, 81])),
             (UInt64(1), true, Optional(80), MCLPMSet.entries([80, nil])),
             (UInt64(1), true, Optional(80), MCLPMSet.entries([])),
@@ -137,7 +138,8 @@ final class LabTests: XCTestCase {
             (UInt64(0), true, Optional(80), MCLPMSet.entries([80])),
             (UInt64(2), true, Optional(80), MCLPMSet.entries([80])),
             (UInt64(4), true, Optional(100), MCLPMSet.noLimit),
-        ] {
+        ]
+        for (raw, supported, limit, pmset) in invalidValues {
             XCTAssertNil(MCLState.enabledFromObservedRaw(raw, supported: supported, limit: limit, pmset: pmset))
         }
     }
