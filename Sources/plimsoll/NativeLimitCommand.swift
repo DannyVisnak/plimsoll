@@ -6,6 +6,7 @@ import Darwin
 import Dispatch
 import Foundation
 import MachO
+import PlimsollPresentation
 
 struct NativeLimitResponse: Codable {
     let result: NativeLimitResult
@@ -223,6 +224,9 @@ enum NativeLimitCommand {
         guard conflicts.isEmpty else {
             return NativeLimitStatus(.conflict, current: current, snapshot: snapshot, conflictingApps: conflicts)
         }
+        guard (try? LocalChargingStore.automationRequiresRecovery()) == false else {
+            return NativeLimitStatus(.recoveryRequired, current: current, snapshot: snapshot)
+        }
         let canRestore = record.map { restorePlan == .write($0.original) } ?? false
         if record?.pending != nil {
             return NativeLimitStatus(.recoveryRequired, current: current, snapshot: snapshot, canRestore: canRestore)
@@ -252,8 +256,9 @@ enum NativeLimitCommand {
         let binding = NativeLimitIdentity.machineBinding
         let noRecord = NativeLimitResponse(expected == nil ? .noRecord : .revisionMismatch)
         do {
-            if !create, try NativeLimitJournal(at: directory, create: false, machineBinding: binding) == nil {
-                return noRecord
+            if !create {
+                guard let journal = try NativeLimitJournal(at: directory, create: false, machineBinding: binding),
+                      try journal.read() != nil else { return noRecord }
             }
             guard NativeLimitIdentity.isActiveConsoleUser else { return NativeLimitResponse(.unavailable) }
             guard binding != nil else { return NativeLimitResponse(create ? .unavailable : .recoveryRequired) }
@@ -332,6 +337,7 @@ enum NativeLimitCommand {
         }
         guard conflicts.isEmpty else { return NativeLimitResponse(.conflict, current) }
         try requireMutationAuthority(machineLock)
+        try machineLock.requireAutomationIdle()
         try journal.save(pending)
 
         let running = CapabilityProbe.runningChargeTools()

@@ -124,6 +124,7 @@ public actor LocalChargingStore {
 
     private let directory: URL
     private let retention: Retention
+    private let machineLockURL: URL?
     private let fileManager = FileManager.default
 
     public static var defaultDirectory: URL {
@@ -136,6 +137,13 @@ public actor LocalChargingStore {
     public init(directory: URL = LocalChargingStore.defaultDirectory, retention: Retention = Retention()) {
         self.directory = directory
         self.retention = retention
+        machineLockURL = nil
+    }
+
+    package init(directory: URL, retention: Retention = Retention(), machineLockURL: URL) {
+        self.directory = directory
+        self.retention = retention
+        self.machineLockURL = machineLockURL
     }
 
     public func presetLimit(_ preset: ChargePreset) throws -> Int? {
@@ -212,15 +220,7 @@ public actor LocalChargingStore {
     /// without taking the writer's lock, creating storage, or pruning persisted state.
     public static func exportHistoryJSON(from directory: URL = defaultDirectory, at now: Date) throws -> Data {
         guard geteuid() != 0, now.timeIntervalSinceReferenceDate.isFinite else { throw Failure.invalidState }
-        var info = stat()
-        let archive: Archive
-        if lstat(directory.path, &info) == 0 {
-            guard isPrivateDirectory(info) else { throw Failure.storageUnavailable }
-            archive = try readArchive(at: directory.appendingPathComponent("local-charging.json"))
-        } else {
-            guard errno == ENOENT else { throw Failure.storageUnavailable }
-            archive = Archive()
-        }
+        let archive = try readExistingArchive(from: directory)
         let oldest = now.addingTimeInterval(-Retention().maximumAge)
         let events = archive.events.filter { $0.occurredAt >= oldest && $0.occurredAt <= now }
         let automation = (archive.automation?.events ?? [])
@@ -230,6 +230,11 @@ public actor LocalChargingStore {
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = .sortedKeys
         return try encoder.encode(HistoryExport(schemaVersion: 1, events: events, automation: automation))
+    }
+
+    /// A read-only view over the last atomic archive. Native writes must read it while holding the machine lock.
+    package static func automationRequiresRecovery(from directory: URL = defaultDirectory) throws -> Bool {
+        try readExistingArchive(from: directory).automation?.state.requiresRecovery == true
     }
 
     /// Recovery and presentation only. A pending command from this read must never be dispatched.
@@ -265,25 +270,34 @@ public actor LocalChargingStore {
     private func updateAutomation(at now: Date, recordEvents: Bool,
                                   _ transitionFor: (ChargeAutomation.State) -> ChargeAutomation.Transition) throws -> ChargeAutomation.Transition {
         guard now.timeIntervalSinceReferenceDate.isFinite else { throw Failure.invalidState }
-        return try withArchive { archive in
-            var journal = archive.automation ?? AutomationJournal()
-            let prior = journal.state
-            let transition = transitionFor(prior)
-            if let command = transition.command {
-                guard prior.pending == nil, !prior.outcomeUncertain,
-                      transition.state.pending == command, command.id.namespace == prior.namespace else {
-                    throw Failure.invalidState
+        do {
+            return try ChargingMachineLock.withLock(at: machineLockURL) { lock in
+                try withArchive { archive in
+                    var journal = archive.automation ?? AutomationJournal()
+                    let prior = journal.state
+                    let transition = transitionFor(prior)
+                    if let command = transition.command {
+                        guard prior.pending == nil, !prior.outcomeUncertain,
+                              transition.state.pending == command, command.id.namespace == prior.namespace else {
+                            throw Failure.invalidState
+                        }
+                    }
+                    journal.state = transition.state
+                    if recordEvents && (journal.clearedThrough.map { now > $0 } ?? true) {
+                        for event in transition.events where Self.isNew(event, at: now, prior: prior, history: journal.events) {
+                            journal.events.append(AutomationJournalEntry(occurredAt: now, event: event))
+                        }
+                    }
+                    archive.automation = journal
+                    prune(&archive, at: now)
+                    try lock.validate()
+                    return transition
                 }
             }
-            journal.state = transition.state
-            if recordEvents && (journal.clearedThrough.map { now > $0 } ?? true) {
-                for event in transition.events where Self.isNew(event, at: now, prior: prior, history: journal.events) {
-                    journal.events.append(AutomationJournalEntry(occurredAt: now, event: event))
-                }
-            }
-            archive.automation = journal
-            prune(&archive, at: now)
-            return transition
+        } catch ChargingMachineLock.Failure.busy {
+            throw Failure.busy
+        } catch ChargingMachineLock.Failure.unavailable {
+            throw Failure.storageUnavailable
         }
     }
 
@@ -392,7 +406,9 @@ public actor LocalChargingStore {
         return changes
     }
 
-    private var archiveURL: URL { directory.appendingPathComponent("local-charging.json") }
+    private static let archiveName = "local-charging.json"
+
+    private var archiveURL: URL { directory.appendingPathComponent(Self.archiveName) }
 
     private func withArchive<Result>(_ update: (inout Archive) throws -> Result) throws -> Result {
         try withFileLock {
@@ -437,6 +453,16 @@ public actor LocalChargingStore {
     }
 
     private func readArchive() throws -> Archive { try Self.readArchive(at: archiveURL) }
+
+    private static func readExistingArchive(from directory: URL) throws -> Archive {
+        var info = stat()
+        if lstat(directory.path, &info) == 0 {
+            guard isPrivateDirectory(info) else { throw Failure.storageUnavailable }
+            return try readArchive(at: directory.appendingPathComponent(archiveName))
+        }
+        guard errno == ENOENT else { throw Failure.storageUnavailable }
+        return Archive()
+    }
 
     private static func readArchive(at url: URL) throws -> Archive {
         let descriptor = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)

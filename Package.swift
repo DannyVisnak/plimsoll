@@ -34,7 +34,7 @@ let package = Package(
         .testTarget(name: "ChargeCoreTests", dependencies: ["ChargeCore"]),
         .testTarget(name: "ChargeHardwareTests", dependencies: ["ChargeCore", "ChargeHardware"]),
         .testTarget(name: "ChargeLabTests", dependencies: ["ChargeLab"]),
-        .testTarget(name: "PlimsollTests", dependencies: [.byName(name: executableName), "ChargeCore", "ChargeLab"])
+        .testTarget(name: "PlimsollTests", dependencies: [.byName(name: executableName), "ChargeCore", "ChargeLab", "PlimsollPresentation"])
     ],
     swiftLanguageVersions: [.v5]
 )

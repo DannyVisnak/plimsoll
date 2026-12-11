@@ -10,14 +10,14 @@ final class LocalAutomationJournalTests: XCTestCase {
     private let configuration = ChargeAutomation.Configuration(policy: ChargePolicy(upperLimit: 80))
 
     func testProposalIsPersistedBeforeReturnAndCannotReplayFromAnotherStore() async throws {
-        let folder = temporaryFolder()
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let store = LocalChargingStore(directory: folder)
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder.deletingLastPathComponent()) }
+        let store = makeStore(at: folder)
         let proposed = try await store.evaluateAutomation(configuration: configuration, capabilities: topUp,
                                                            observation: observation(at: baseline), request: .startTopUp,
                                                            now: baseline)
         let command = try XCTUnwrap(proposed.command)
-        let reopened = LocalChargingStore(directory: folder)
+        let reopened = makeStore(at: folder)
         let stored = try await reopened.automationState()
         XCTAssertEqual(stored?.pending, command)
         let next = baseline.addingTimeInterval(1)
@@ -30,9 +30,9 @@ final class LocalAutomationJournalTests: XCTestCase {
     }
 
     func testAutomationHistoryExportOmitsCommandOwnership() async throws {
-        let folder = temporaryFolder()
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let store = LocalChargingStore(directory: folder)
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder.deletingLastPathComponent()) }
+        let store = makeStore(at: folder)
         let proposed = try await store.evaluateAutomation(configuration: configuration, capabilities: topUp,
                                                            observation: observation(at: baseline), request: .startTopUp,
                                                            now: baseline)
@@ -49,9 +49,9 @@ final class LocalAutomationJournalTests: XCTestCase {
     }
 
     func testUncertainOutcomeSurvivesHistoryDeletionAndBlocksFullClear() async throws {
-        let folder = temporaryFolder()
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let store = LocalChargingStore(directory: folder)
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder.deletingLastPathComponent()) }
+        let store = makeStore(at: folder)
         let proposed = try await store.evaluateAutomation(configuration: configuration, capabilities: topUp,
                                                            observation: observation(at: baseline), request: .startTopUp,
                                                            now: baseline)
@@ -59,7 +59,7 @@ final class LocalAutomationJournalTests: XCTestCase {
         let next = baseline.addingTimeInterval(1)
         _ = try await store.resolveAutomation(commandID: command.id, outcome: .unknown, now: next)
         try await store.clearTimeline(at: next)
-        let reopened = LocalChargingStore(directory: folder)
+        let reopened = makeStore(at: folder)
         let history = try await reopened.automationEvents(at: next)
         let state = try await reopened.automationState()
         XCTAssertEqual(history, [])
@@ -77,9 +77,9 @@ final class LocalAutomationJournalTests: XCTestCase {
     }
 
     func testOwnedInhibitLeaseBlocksFullClearEvenWithNoPendingCommand() async throws {
-        let folder = temporaryFolder()
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let store = LocalChargingStore(directory: folder)
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder.deletingLastPathComponent()) }
+        let store = makeStore(at: folder)
         let policy = Automation.Configuration(policy: ChargePolicy(upperLimit: 80, lowerLimit: 75))
         let caps = Automation.Capabilities(chargeInhibit: true)
         let held = try await store.evaluateAutomation(configuration: policy, capabilities: caps,
@@ -106,9 +106,9 @@ final class LocalAutomationJournalTests: XCTestCase {
     }
 
     func testDuplicateUncertainRepliesAndRefusalsAreDeduplicatedAndHistoryIsBounded() async throws {
-        let folder = temporaryFolder()
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let store = LocalChargingStore(directory: folder, retention: .init(maximumAge: 20, maximumEvents: 2))
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder.deletingLastPathComponent()) }
+        let store = makeStore(at: folder, retention: .init(maximumAge: 20, maximumEvents: 2))
         let proposed = try await store.evaluateAutomation(configuration: configuration, capabilities: topUp,
                                                            observation: observation(at: baseline), request: .startTopUp,
                                                            now: baseline)
@@ -129,9 +129,9 @@ final class LocalAutomationJournalTests: XCTestCase {
     }
 
     func testLoggingOptOutStillPersistsPendingState() async throws {
-        let folder = temporaryFolder()
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let store = LocalChargingStore(directory: folder)
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder.deletingLastPathComponent()) }
+        let store = makeStore(at: folder)
         let planned = try await store.evaluateAutomation(configuration: configuration, capabilities: topUp,
                                                           observation: observation(at: baseline), request: .startTopUp,
                                                           now: baseline, recordEvents: false)
@@ -142,8 +142,15 @@ final class LocalAutomationJournalTests: XCTestCase {
         XCTAssertEqual(state?.pending?.id, command.id)
     }
 
-    private func temporaryFolder() -> URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    private func temporaryFolder() throws -> URL {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        return root.appendingPathComponent("archive", isDirectory: true)
+    }
+
+    private func makeStore(at folder: URL, retention: LocalChargingStore.Retention = .init()) -> LocalChargingStore {
+        let lock = folder.deletingLastPathComponent().appendingPathComponent("machine.lock")
+        return LocalChargingStore(directory: folder, retention: retention, machineLockURL: lock)
     }
 
     private func observation(at now: Date, percent: Int = 80, inhibit: Automation.InhibitReadback = .unknown) -> Automation.Observation {
