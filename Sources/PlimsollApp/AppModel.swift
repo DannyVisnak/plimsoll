@@ -255,12 +255,19 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func savePreset(_ preset: ChargePreset, limit: Int) async {
-        guard writesApproved, operation == nil, let status else { return }
+    func savePreset(_ preset: ChargePreset, limit: Int?) async {
+        guard operation == nil else { return }
         do {
-            guard try await localStore.savePreset(preset, limit: limit, status: status, at: Date()) else { return }
+            if let limit {
+                guard writesApproved, let status,
+                      try await localStore.savePreset(preset, limit: limit, status: status, at: Date()) else { return }
+            } else {
+                try await localStore.clearPreset(preset)
+            }
             await loadPresets()
-            if activePreset == preset, self.status?.native?.currentLimit != limit { activePreset = nil }
+            if activePreset == preset, limit == nil || self.status?.native?.currentLimit != limit {
+                activePreset = nil
+            }
         } catch {
             localStoreUnavailable = true
         }

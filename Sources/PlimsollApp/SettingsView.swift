@@ -167,19 +167,19 @@ struct SettingsView: View {
     }
 
     private func presetPicker(_ preset: ChargePreset, title: String) -> some View {
-        let options = model.advertisedLimits
+        let options = model.writesApproved ? model.advertisedLimits : []
         let saved = model.presetLimit(preset)
         let choices = Array(Set(options + (saved.map { [$0] } ?? []))).sorted()
         return Picker(title, selection: Binding<Int?>(
             get: { model.presetLimit(preset) },
-            set: { if let value = $0 { Task { await model.savePreset(preset, limit: value) } } }
+            set: { value in Task { await model.savePreset(preset, limit: value) } }
         )) {
-            Text("Choose your limit").tag(nil as Int?)
+            Text(saved == nil ? "Choose your limit" : "Clear saved limit").tag(nil as Int?)
             ForEach(choices, id: \.self) { value in
                 Text("\(value)%").tag(Optional(value)).disabled(!options.contains(value))
             }
         }
-        .disabled(!model.writesApproved || options.isEmpty)
+        .disabled(model.operation != nil || (saved == nil && options.isEmpty))
     }
 
     @State private var confirmsDeleteHistory = false
