@@ -152,11 +152,12 @@ enum SMCCommands {
         return 0
     }
 
-    static func hold(seconds: Int) throws -> Int32 {
+    static func hold(seconds: Int, json: Bool) throws -> Int32 {
         try requireRoot("smc-hold")
         let output = DispatchQueue(label: "plimsoll-lab.samples")
         _ = signal(SIGPIPE, SIG_IGN)
-        let result = try performHold(seconds: seconds) { elapsed, sample in
+        let result = try performHold(seconds: seconds, json: json) { elapsed, sample in
+            guard !json else { return }
             // A blocked pipe or terminal must not delay the hardware restore.
             let line = "elapsed=\(elapsed)s \(batteryLine(sample)) CH0B=02 CH0C=02"
             output.async {
@@ -166,6 +167,13 @@ enum SMCCommands {
         }
 
         reportRestoreDiagnostics(result.restore)
+        if json {
+            let machine = ProbeEnvironment.machine(profile: [:])
+            let host = SMCHoldEvidence.Host(modelIdentifier: machine.modelIdentifier, macOSVersion: machine.macOSVersion,
+                                            macOSBuild: machine.macOSBuild, isVirtualMachine: machine.isVirtualMachine)
+            try show(SMCHoldEvidence(host: host, requestedSeconds: seconds, result: result), json: true) { "" }
+            return result.qualificationExitStatus
+        }
         output.sync {
             switch result.stop {
             case .timeUp: print("Hold ended: time is up.")
@@ -180,7 +188,7 @@ enum SMCCommands {
         return result.qualificationExitStatus
     }
 
-    private static func performHold(seconds: Int, sample: (Int, HoldBattery) -> Void) throws -> HoldResult {
+    private static func performHold(seconds: Int, json: Bool, sample: (Int, HoldBattery) -> Void) throws -> HoldResult {
         let directory = try LabStateDirectory.smc()
         let transaction = try directory.acquireLock()
         return try withExtendedLifetime(transaction) {
@@ -192,10 +200,11 @@ enum SMCCommands {
             return try hold.run(
                 seconds: seconds,
                 announceRecovery: { recovery in
-                    for line in recovery { print(line) }
-                    print("SMC recovery record: \(directory.recordPath)")
-                    guard fflush(stdout) == 0, ferror(stdout) == 0 else {
-                        throw LabFailure("Could not flush the SMC recovery instructions to stdout.")
+                    let recoveryStream = json ? stderr : stdout
+                    for line in recovery { fputs(line + "\n", recoveryStream) }
+                    fputs("SMC recovery record: \(directory.recordPath)\n", recoveryStream)
+                    guard fflush(recoveryStream) == 0, ferror(recoveryStream) == 0 else {
+                        throw LabFailure("Could not flush the SMC recovery instructions.")
                     }
                 },
                 prepareInhibit: {

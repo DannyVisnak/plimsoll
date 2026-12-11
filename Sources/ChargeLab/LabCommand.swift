@@ -32,7 +32,7 @@ public enum LabUsageError: LocalizedError, Equatable {
 public enum LabCommand: Equatable {
     case help
     case smcRead(json: Bool)
-    case smcHold(seconds: Int)
+    case smcHold(seconds: Int, json: Bool = false)
     case smcRestore
     case mclInfo
     case mclRead(json: Bool)
@@ -78,17 +78,20 @@ public enum LabCommand: Equatable {
     }
 
     private static func parseHold(_ options: [String]) throws -> LabCommand {
-        let values = try confirmedArguments(options, command: "smc-hold")
-        if values.isEmpty { return .smcHold(seconds: 120) }
+        let holdOptions = options.filter { $0 != "--json" }
+        let jsonFlags = options.count - holdOptions.count
+        guard jsonFlags <= 1 else { throw LabUsageError.invalidArguments("smc-hold") }
+        let values = try confirmedArguments(holdOptions, command: "smc-hold")
+        if values.isEmpty { return .smcHold(seconds: 120, json: jsonFlags == 1) }
         guard values.count == 2, values[0] == "--seconds",
-              options.first == "--yes" || options.last == "--yes" else {
+              holdOptions.first == "--yes" || holdOptions.last == "--yes" else {
             if values == ["--seconds"] { throw LabUsageError.invalidDuration }
             throw LabUsageError.invalidArguments("smc-hold")
         }
         guard let seconds = integer(values[1]), holdSeconds.contains(seconds) else {
             throw LabUsageError.invalidDuration
         }
-        return .smcHold(seconds: seconds)
+        return .smcHold(seconds: seconds, json: jsonFlags == 1)
     }
 
     private static func confirmedArguments(_ options: [String], command: String) throws -> [String] {

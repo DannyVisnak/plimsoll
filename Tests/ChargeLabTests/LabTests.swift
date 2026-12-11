@@ -51,6 +51,9 @@ final class LabTests: XCTestCase {
         XCTAssertEqual(try LabCommand.parse(["smc-hold", "--yes"]), .smcHold(seconds: 120))
         XCTAssertEqual(try LabCommand.parse(["smc-hold", "--seconds", "30", "--yes"]), .smcHold(seconds: 30))
         XCTAssertEqual(try LabCommand.parse(["smc-hold", "--yes", "--seconds", "600"]), .smcHold(seconds: 600))
+        XCTAssertEqual(try LabCommand.parse(["smc-hold", "--json", "--yes"]), .smcHold(seconds: 120, json: true))
+        XCTAssertEqual(try LabCommand.parse(["smc-hold", "--seconds", "30", "--yes", "--json"]),
+                       .smcHold(seconds: 30, json: true))
         XCTAssertEqual(try LabCommand.parse(["smc-restore"]), .smcRestore)
         XCTAssertEqual(try LabCommand.parse(["mcl-info"]), .mclInfo)
         XCTAssertEqual(try LabCommand.parse(["mcl-read", "--json"]), .mclRead(json: true))
@@ -64,6 +67,7 @@ final class LabTests: XCTestCase {
                      ["smc-hold", "--seconds", "29", "--yes"], ["smc-hold", "--seconds", "601", "--yes"],
                      ["smc-hold", "--seconds", "--yes"], ["smc-hold", "--yes", "--yes"],
                      ["smc-hold", "--seconds", "--yes", "60"],
+                     ["smc-hold", "--json", "--json", "--yes"], ["smc-hold", "--json", "--seconds", "30"],
                      ["smc-hold", "--seconds", "30", "--seconds", "60", "--yes"],
                      ["mcl-restore", "--yes", "--yes"], ["mcl-set", "80", "--yes", "81"]] {
             XCTAssertThrowsError(try LabCommand.parse(args), "\(args)")
@@ -72,6 +76,31 @@ final class LabTests: XCTestCase {
             XCTAssertEqual((error as? LabUsageError)?.exitStatus, 4)
         }
         XCTAssertThrowsError(try LabCommand.parse(["mcl-set", "80"]))
+    }
+
+    func testHoldEvidenceSeparatesCompleteObservationFromRestoreAndHostIdentification() throws {
+        let host = SMCHoldEvidence.Host(modelIdentifier: "MacBookAir10,1", macOSVersion: "15.4.1",
+                                        macOSBuild: "24E263", isVirtualMachine: false)
+        let restore = SMCRestoreResult(verified: true, recordRemoved: true, diagnostics: ["private diagnostics"])
+        let timed = HoldResult(stop: .timeUp, chargingStopped: true, chargingResumed: true, restore: restore)
+        let evidence = SMCHoldEvidence(host: host, requestedSeconds: 30, result: timed)
+        let data = try JSONEncoder().encode(evidence)
+        let value = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(value["schemaVersion"] as? Int, 1)
+        XCTAssertEqual(value["requestedSeconds"] as? Int, 30)
+        XCTAssertEqual(value["observationsComplete"] as? Bool, true)
+        XCTAssertEqual(value["stopReason"] as? String, "timeUp")
+        let machine = try XCTUnwrap(value["host"] as? [String: Any])
+        XCTAssertEqual(machine["macOSBuild"] as? String, "24E263")
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("private diagnostics"))
+
+        let interrupted = HoldResult(stop: .signal, chargingStopped: true, chargingResumed: true, restore: restore)
+        XCTAssertFalse(SMCHoldEvidence(host: host, requestedSeconds: 30, result: interrupted).observationsComplete)
+        let noResume = HoldResult(stop: .timeUp, chargingStopped: true, chargingResumed: false, restore: restore)
+        XCTAssertFalse(SMCHoldEvidence(host: host, requestedSeconds: 30, result: noResume).observationsComplete)
+        let unidentified = SMCHoldEvidence.Host(modelIdentifier: "MacBookAir10,1", macOSVersion: "15.4.1",
+                                                macOSBuild: nil, isVirtualMachine: false)
+        XCTAssertFalse(SMCHoldEvidence(host: unidentified, requestedSeconds: 30, result: timed).observationsComplete)
     }
 
     func testNativeLimitCommandsRefuseEffectiveUIDZero() throws {

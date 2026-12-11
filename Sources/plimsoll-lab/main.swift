@@ -9,7 +9,7 @@ Experimental. Changes charging behaviour. Not part of plimsoll.
 Usage: plimsoll-lab <command> [options]
 
   smc-read [--json]                   Read CH0B, CH0C and battery telemetry.
-  smc-hold [--seconds <N>] --yes      Inhibit charging for 30–600 seconds, then restore. Requires sudo.
+  smc-hold [--seconds <N>] [--json] --yes  Inhibit charging for 30–600 seconds, then restore. Requires sudo.
   smc-restore                        Release CH0B and CH0C and verify readback. Requires sudo.
   mcl-info                           Show PowerUI method metadata.
   mcl-read [--json]                   Read the native charge limit and pmset state.
@@ -35,8 +35,8 @@ private func run(_ arguments: [String]) throws -> Int32 {
         return 0
     case .smcRead(let json):
         return try SMCCommands.read(json: json)
-    case .smcHold(let seconds):
-        return try SMCCommands.hold(seconds: seconds)
+    case .smcHold(let seconds, let json):
+        return try SMCCommands.hold(seconds: seconds, json: json)
     case .smcRestore:
         return try SMCCommands.restore()
     case .mclInfo:
