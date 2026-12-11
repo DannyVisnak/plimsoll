@@ -46,6 +46,10 @@ public struct AppStatus: Sendable {
     public var displayedPercent: Int? { Self.validPercent(payload.displayedPercent) }
     public var hardwarePercent: Int? { Self.validPercent(payload.hardwarePercent) }
     public var limit: Int? { Self.validPercent(payload.limit) }
+    public var chargeLimitBelowFull: Int? {
+        guard let value = native?.currentLimit ?? limit, (1..<100).contains(value) else { return nil }
+        return value
+    }
     public var externalPower: Bool { payload.powerSource == "external" }
     public var charging: Bool? { payload.isCharging }
     public var state: String { payload.state }

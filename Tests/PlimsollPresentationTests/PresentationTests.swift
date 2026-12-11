@@ -57,6 +57,13 @@ final class PresentationTests: XCTestCase {
         XCTAssertFalse(status.canRestore(at: now))
     }
 
+    func testUnpluggedStatusDoesNotDescribeOneHundredAsAChargeLimit() throws {
+        let atFull = try status(native: "unplugged", power: "battery", current: 100)
+        let capped = try status(native: "unplugged", power: "battery", current: 95)
+        XCTAssertNil(atFull.chargeLimitBelowFull)
+        XCTAssertEqual(capped.chargeLimitBelowFull, 95)
+    }
+
     func testExpiredStatusNeverEnablesWrites() throws {
         let status = try status(native: "ready")
         let later = now.addingTimeInterval(60)

@@ -66,7 +66,7 @@ extension AppModel {
             if let value = status.native?.currentLimit { return "It is now \(value)%. Plimsoll has stopped making changes." }
         case "conflict": return "Plimsoll has paused its changes so the two don’t fight. Quit one of them."
         case "unplugged":
-            if let value = status.native?.currentLimit ?? status.limit {
+            if let value = status.chargeLimitBelowFull {
                 return "Your \(value)% limit applies when you plug in. Connect the charger to change it."
             }
             return "Connect the charger to continue."
@@ -74,7 +74,7 @@ extension AppModel {
         }
         switch status.state {
         case "holdingAtLimit": return "Plugged in, not charging."
-        case "onBattery": return status.limit.map { "Limit of \($0)% applies when you plug in." }
+        case "onBattery": return status.chargeLimitBelowFull.map { "Limit of \($0)% applies when you plug in." }
         case "chargingPastLimit", "aboveLimitNotCharging":
             return "Cause unknown. macOS sometimes charges to full to recalibrate its battery reading."
         case "chargingTowardLimit":
